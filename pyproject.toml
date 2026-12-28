@@ -6,3 +6,12 @@ requires-python = ">=3.10"
 dependencies = [
     "openpyxl>=3.1",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

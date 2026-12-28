@@ -2,7 +2,7 @@
 
 ## Overview
 - Created: 2026-12-24
-- Purpose: 未定（要件が固まったら、ここを具体的に書く）
+- Purpose: 要望・要求・要件をトレース管理し、GitHub のコード・テストとつなぐ仕組みの PoC。正本が ChatGPT にある場合は Excel 書き出しを要求管理DB に取り込み、その行は取り込み専用にする（提案書 付録A）
 
 ## ポート
 - 割り当ては **8108**。正は `~/port_manager/ports.toml` だけ。

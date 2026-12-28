@@ -1,0 +1,55 @@
+# request_management_system
+
+要望・要求・要件をトレース管理し、GitHub のソースコード・テストとつなぐ仕組みの PoC。
+IPA「AI時代の要求管理ハンドブック」をもとにした提案書の付録A（外部の正本との連携）を試す。
+
+正本（承認された要求の原本）が ChatGPT の正本管理エージェントにある前提で、
+その Excel 書き出しを本システムの要求管理DBに取り込む。
+ChatGPT が正本の行は取り込み専用で、本システムでは編集も承認もしない。
+
+試す題材は [inquiry-triage-poc](https://github.com/miyakz1192/inquiry-triage-poc)（問い合わせ受付・振り分け）。
+
+## 進め方
+
+| 段階 | 内容 | 状態 |
+|---|---|---|
+| 0 | ダミーの正本 Excel（v1・v2）を作る | 済み（`samples/`） |
+| 1 | 要求管理DB（SQLite）と Excel 取り込み | 済み（`reqdb/`） |
+| 2 | 承認済みの要件を GitHub Issue にし、PR の `Closes #N` を読む | これから |
+| 3 | テストの要件タグと JUnit XML の結果を取り込む | これから |
+| 4 | トレースマトリクスと要件詳細の画面（閲覧のみ） | これから |
+| 5 | 中身が変わった要件の下流を要再確認にする | これから |
+
+## 使い方
+
+```sh
+uv sync
+
+# 正本の Excel を取り込む（--dry-run で差分だけ見る）
+uv run python -m reqdb import samples/chatgpt_export_v1.xlsx
+uv run python -m reqdb import samples/chatgpt_export_v2.xlsx --dry-run
+uv run python -m reqdb import samples/chatgpt_export_v2.xlsx
+
+uv run python -m reqdb list --layer 要件     # 一覧
+uv run python -m reqdb show S-006            # 詳細と変更履歴
+uv run python -m reqdb imports               # 取り込みの履歴
+uv run python -m reqdb diff 1 2              # 取り込み同士を比べる
+
+# 本システムが正本の行（ChatGPT が正本の行は編集できない）
+uv run python -m reqdb add FR-0001 --kind 機能要件 --title 要約する --body 本文の要約を作ること。 --parent R-001
+uv run python -m reqdb edit FR-0001 --state 承認済み
+
+uv run pytest                                # samples/README.md の差分表を正解にしたテスト
+```
+
+DB は `data/requirements.db` にできる。場所は `--db` か環境変数 `REQDB_PATH` で変えられる。
+
+## 取り込みの決まり
+
+- シート `正本` の必須列（ID・種別・タイトル・本文・親ID・状態・版）が欠けていたら、何も書かずに止める。
+- ID の重複、知らない種別や状態、版が整数でない行があれば、何も書かずに止める。
+- 親 ID が正本にない、層が合わない（要件の親が要望など）ときは、警告して取り込む。
+- 前回と比べて 新規 / 変更 / 廃止 / 消失 を判定し、取り込み1回を1つの版として残す。
+- 中身（種別・タイトル・本文・親・重要度・根拠ルール）のハッシュで変更を見るので、版が上がっていない変更にも気づき、警告する。
+- 書き出しから消えた行は DB から消さず、廃止とみなして印を付ける。
+- 本システムが正本の ID が書き出しに含まれていたら、上書きせずに止める。
