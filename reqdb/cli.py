@@ -9,17 +9,23 @@
   uv run python -m reqdb diff 1 2
   uv run python -m reqdb add FR-0001 --kind 機能要件 --title ... --body ... --parent R-001
   uv run python -m reqdb edit FR-0001 --state 承認済み
+  uv run python -m reqdb issues --repo owner/name [--dry-run]
+  uv run python -m reqdb prs --repo owner/name
+  uv run python -m reqdb trace
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import unicodedata
 
 from .db import connect
 from .edit import ReadOnlyRecord, add_requirement, edit_requirement
+from .github_client import GitHubClient, GitHubError
+from .github_sync import sync_issues, sync_pulls, trace_rows
 from .excel_import import ImportRejected, ImportResult, compare_imports, import_excel
 from .model import FIELD_MAP, ORIGIN_CHATGPT, ORIGIN_INTERNAL, ORIGIN_LABEL
 
@@ -225,6 +231,70 @@ def cmd_edit(conn, args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- GitHub
+
+
+def _client(args) -> GitHubClient:
+    repo = args.repo or os.environ.get("REQDB_GITHUB_REPO")
+    if not repo:
+        raise GitHubError("リポジトリを --repo か環境変数 REQDB_GITHUB_REPO で指定する")
+    return GitHubClient(repo)
+
+
+def cmd_issues(conn, args) -> int:
+    try:
+        client = _client(args)
+        actions = sync_issues(conn, client, dry_run=args.dry_run)
+    except GitHubError as e:
+        print(f"GitHub との同期に失敗した: {e}", file=sys.stderr)
+        return 4
+    head = "Issue の同期（試し・GitHub は変えていない）" if args.dry_run else "Issue の同期"
+    print(f"{head}: {client.repo}")
+    if not actions:
+        print("  変化なし")
+        return 0
+    print(_table(["ID", "操作", "Issue", "メモ"],
+                 [[a.req_id, a.action, f"#{a.number}" if a.number else "-", a.note] for a in actions]))
+    return 0
+
+
+def cmd_prs(conn, args) -> int:
+    try:
+        client = _client(args)
+        rows = sync_pulls(conn, client)
+    except GitHubError as e:
+        print(f"PR の読み取りに失敗した: {e}", file=sys.stderr)
+        return 4
+    print(f"PR の読み取り: {client.repo}  Closes #N のつながり {len(rows)} 件")
+    if rows:
+        print(_table(["PR", "状態", "Issue", "要件", "タイトル"],
+                     [[f"#{r['pr_number']}", "マージ済み" if r["merged"] else r["state"],
+                       f"#{r['issue_number']}", r["req_id"] or "（要件の Issue ではない）", r["title"]]
+                      for r in rows]))
+    return 0
+
+
+def cmd_trace(conn, args) -> int:
+    rows = trace_rows(conn, args.repo or os.environ.get("REQDB_GITHUB_REPO"))
+    table = []
+    gaps = {"承認済みなのに Issue がない": [], "Issue があるのに PR がない": []}
+    for t in rows:
+        r, issue, prs = t["req"], t["issue"], t["prs"]
+        state = r["state"] + ("（消失）" if r["missing_from_source"] else "")
+        pr_text = ", ".join(f"#{p['pr_number']}" + ("✓" if p["merged"] else "") for p in prs) or "-"
+        table.append([t["need_id"] or "-", r["parent_id"] or "-", r["id"], state,
+                      f"#{issue['number']} {issue['state']}" if issue else "-", pr_text])
+        if r["state"] == "承認済み" and not issue:
+            gaps["承認済みなのに Issue がない"].append(r["id"])
+        if issue and issue["state"] == "open" and not prs:
+            gaps["Issue があるのに PR がない"].append(r["id"])
+    print(_table(["要望", "要求", "要件", "状態", "Issue", "PR（✓=マージ済み）"], table))
+    for name, ids in gaps.items():
+        if ids:
+            print(f"\n{name}: {', '.join(ids)}")
+    return 0
+
+
 # ---------------------------------------------------------------- 引数
 
 
@@ -278,6 +348,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("id")
     _add_field_options(s, required=False)
     s.set_defaults(func=cmd_edit)
+
+    repo_help = "GitHub のリポジトリ owner/name（既定は環境変数 REQDB_GITHUB_REPO）"
+    s = sub.add_parser("issues", help="承認済みの要件を GitHub Issue に同期する")
+    s.add_argument("--repo", help=repo_help)
+    s.add_argument("--dry-run", action="store_true", help="何をするかだけ見る")
+    s.set_defaults(func=cmd_issues)
+
+    s = sub.add_parser("prs", help="PR の Closes #N を読んで要件とつなぐ")
+    s.add_argument("--repo", help=repo_help)
+    s.set_defaults(func=cmd_prs)
+
+    s = sub.add_parser("trace", help="要望→要求→要件→Issue→PR のつながり")
+    s.add_argument("--repo", help=repo_help)
+    s.set_defaults(func=cmd_trace)
     return p
 
 
