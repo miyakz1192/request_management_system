@@ -15,7 +15,7 @@ ChatGPT が正本の行は取り込み専用で、本システムでは編集も
 |---|---|---|
 | 0 | ダミーの正本 Excel（v1・v2）を作る | 済み（`samples/`） |
 | 1 | 要求管理DB（SQLite）と Excel 取り込み | 済み（`reqdb/`） |
-| 2 | 承認済みの要件を GitHub Issue にし、PR の `Closes #N` を読む | これから |
+| 2 | 承認済みの要件を GitHub Issue にし、PR の `Closes #N` を読む | 済み（`reqdb issues` / `prs` / `trace`） |
 | 3 | テストの要件タグと JUnit XML の結果を取り込む | これから |
 | 4 | トレースマトリクスと要件詳細の画面（閲覧のみ） | これから |
 | 5 | 中身が変わった要件の下流を要再確認にする | これから |
@@ -39,7 +39,14 @@ uv run python -m reqdb diff 1 2              # 取り込み同士を比べる
 uv run python -m reqdb add FR-0001 --kind 機能要件 --title 要約する --body 本文の要約を作ること。 --parent R-001
 uv run python -m reqdb edit FR-0001 --state 承認済み
 
-uv run pytest                                # samples/README.md の差分表を正解にしたテスト
+# GitHub（題材のリポジトリ）との連携。トークンは GITHUB_TOKEN か gh auth token から取る
+export REQDB_GITHUB_REPO=miyakz1192/inquiry-triage-poc
+uv run python -m reqdb issues --dry-run      # 何をするかだけ見る
+uv run python -m reqdb issues                # 承認済みの要件を Issue にする・直す・閉じる
+uv run python -m reqdb prs                   # PR の Closes #N を読んで要件とつなぐ
+uv run python -m reqdb trace                 # 要望→要求→要件→Issue→PR の一覧と抜け
+
+uv run pytest                                # テスト（GitHub は偽物を使う）
 ```
 
 DB は `data/requirements.db` にできる。場所は `--db` か環境変数 `REQDB_PATH` で変えられる。
@@ -53,3 +60,16 @@ DB は `data/requirements.db` にできる。場所は `--db` か環境変数 `R
 - 中身（種別・タイトル・本文・親・重要度・根拠ルール）のハッシュで変更を見るので、版が上がっていない変更にも気づき、警告する。
 - 書き出しから消えた行は DB から消さず、廃止とみなして印を付ける。
 - 本システムが正本の ID が書き出しに含まれていたら、上書きせずに止める。
+
+## GitHub 連携の決まり
+
+- 承認済みの要件（層が「要件」のもの）1件につき Issue を1つ作り、ラベル `要件` と `req:<ID>` を付ける。
+  要望と要求は Issue にしない。下書き・レビュー中も作らない。
+- Issue のタイトルと本文は DB から作る。GitHub 側で直しても、次の同期で上書きされる。
+- 要件の中身が変わったら（版が上がっていなくても）、Issue を書き直し、変わった項目の前後をコメントする。
+- 廃止・消失した要件の Issue は、コメントとラベル `要件廃止` を付けて閉じる（not planned）。
+  廃止が取り消されたら開き直す。
+- 本システムが正本の要件がレビュー中に戻ったときは、承認されるまで Issue を直さない。
+- DB を作り直しても、`req:<ID>` ラベルの Issue があれば引き継ぎ、二重に作らない。
+- PR はタイトルと本文の `Closes #N`（`Fixes` / `Resolves` なども）を読み、PR → Issue → 要件 をたどる。
+- PoC では GitHub App や Webhook を使わず、コマンドを実行したときに読みに行く。
