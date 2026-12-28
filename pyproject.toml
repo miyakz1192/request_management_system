@@ -1,0 +1,8 @@
+[project]
+name = "request-management-system"
+version = "0.1.0"
+description = "要望・要求・要件のトレース管理（PoC）"
+requires-python = ">=3.10"
+dependencies = [
+    "openpyxl>=3.1",
+]
