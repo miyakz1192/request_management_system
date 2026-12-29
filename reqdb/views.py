@@ -10,7 +10,7 @@ from .model import APPROVED, CONTENT_FIELDS, COLUMN_OF, FIELD_MAP, ORIGIN_LABEL,
 from .test_results import ensure_schema as ensure_test_schema
 from .test_results import latest_test_status
 from .suspects import ensure_schema as ensure_suspect_schema
-from .suspects import review_log, suspects_by_req
+from .suspects import review_log, suspects_by_req, test_refs_by_req
 
 # 抜けの種類。画面の絞り込みと凡例に使う。
 GAPS = {
@@ -20,6 +20,7 @@ GAPS = {
     "no-pr": "PR がない",
     "closed-no-pr": "Issue が閉じているのにマージ済みの PR がない",
     "no-test": "テストがない",
+    "test-not-run": "テスト未実行",
     "test-fail": "テスト失敗",
     "retired-test": "廃止なのにテストが残る",
     "missing": "正本から消えた",
@@ -44,7 +45,8 @@ def _prs_by_issue(conn):
     return out
 
 
-def _sys_gaps(r, issue, prs, test) -> list[str]:
+def _sys_gaps(r, issue, prs, test, written=()) -> list[str]:
+    """written はコードに書かれたテスト（test_refs）。結果がなくても、書いてあれば「未実行」にする。"""
     gaps = []
     approved = r["state"] == APPROVED and not r["missing_from_source"]
     if r["missing_from_source"]:
@@ -57,7 +59,7 @@ def _sys_gaps(r, issue, prs, test) -> list[str]:
     if approved and issue and issue["state"] != "open" and not any(p["merged"] for p in prs):
         gaps.append("closed-no-pr")
     if approved and not test:
-        gaps.append("no-test")
+        gaps.append("test-not-run" if written else "no-test")
     if test and test["failed"]:
         gaps.append("test-fail")
     if r["state"] == RETIRED and test:
@@ -77,6 +79,7 @@ def matrix(conn: sqlite3.Connection, repo: str | None = None) -> dict:
     issues = _issue_links(conn, repo)
     prs = _prs_by_issue(conn)
     tests = latest_test_status(conn)
+    written = test_refs_by_req(conn)
     sus = suspects_by_req(conn)
 
     rows: list[dict] = []
@@ -88,9 +91,10 @@ def matrix(conn: sqlite3.Connection, repo: str | None = None) -> dict:
         test = tests.get(s["id"])
         placed.add(s["id"])
         row_sus = sus.get(s["id"], [])
-        gaps = (["suspect"] if row_sus else []) + _sys_gaps(s, issue, pr_list, test)
+        w = written.get(s["id"], [])
+        gaps = (["suspect"] if row_sus else []) + _sys_gaps(s, issue, pr_list, test, w)
         return {"need": need, "req": req, "sys": s, "issue": issue, "prs": pr_list,
-                "test": test, "gaps": gaps,
+                "test": test, "gaps": gaps, "written_tests": len({x["test_name"] for x in w}),
                 "suspect_prs": {x["ref"].rsplit("#", 1)[-1] for x in row_sus if x["kind"] == "pr"},
                 "suspect_test": any(x["kind"] == "test" for x in row_sus),
                 "suspect_code": any(x["kind"] == "code" for x in row_sus)}
@@ -192,19 +196,21 @@ def detail(conn: sqlite3.Connection, rid: str, repo: str | None = None) -> dict 
     suspects = suspects_by_req(conn).get(rid, [])
     code_refs = [dict(c) for c in conn.execute(
         "SELECT * FROM code_refs WHERE req_id = ? ORDER BY label, path, line", (rid,))]
+    written = test_refs_by_req(conn).get(rid, [])
     return {
         "r": r, "origin_label": ORIGIN_LABEL[r["origin"]], "fields": fields,
         "ancestors": ancestors, "children": kids, "issue": issue, "prs": prs,
         "test_runs": test_runs, "history": _history(conn, rid), "warnings": warnings,
-        "gaps": (["suspect"] if suspects else []) + _detail_gaps(r, issue, prs, kids, latest_test_status(conn).get(rid)),
-        "suspects": suspects, "code_refs": code_refs, "reviews": review_log(conn, rid),
+        "gaps": (["suspect"] if suspects else []) + _detail_gaps(
+            r, issue, prs, kids, latest_test_status(conn).get(rid), written),
+        "suspects": suspects, "code_refs": code_refs, "written_tests": written, "reviews": review_log(conn, rid),
         "column_of": COLUMN_OF,
     }
 
 
-def _detail_gaps(r, issue, prs, kids, test) -> list[str]:
+def _detail_gaps(r, issue, prs, kids, test, written=()) -> list[str]:
     if r["layer"] == "要件":
-        return _sys_gaps(r, issue, prs, test)
+        return _sys_gaps(r, issue, prs, test, written)
     if r["layer"] == "要求" and r["state"] != RETIRED and not any(
             c["layer"] == "要件" and c["state"] != RETIRED for c in kids):
         return ["no-sys"]

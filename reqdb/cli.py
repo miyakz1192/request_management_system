@@ -31,7 +31,7 @@ from .db import connect
 from .edit import ReadOnlyRecord, add_requirement, edit_requirement
 from .github_client import GitHubClient, GitHubError
 from .github_sync import link_existing_issues, sync_issues, sync_pulls, trace_rows
-from .suspects import find_suspects, review, scan_code, suspects_by_req
+from .suspects import find_suspects, review, scan_code, suspects_by_req, test_refs_by_req
 from .test_results import TestImportRejected, import_junit, latest_test_status, status_text
 from .excel_import import ImportRejected, ImportResult, compare_imports, import_excel
 from .model import FIELD_MAP, ORIGIN_CHATGPT, ORIGIN_INTERNAL, ORIGIN_LABEL
@@ -296,10 +296,12 @@ def cmd_trace(conn, args) -> int:
     rows = trace_rows(conn, args.repo or os.environ.get("REQDB_GITHUB_REPO"))
     tests = latest_test_status(conn)
     sus = suspects_by_req(conn)
+    written = test_refs_by_req(conn)
     table = []
     gaps = {"承認済みなのに Issue がない": [], "Issue があるのに PR がない": [],
             "Issue が閉じているのにマージ済みの PR がない": [],
-            "承認済みなのにテストがない": [], "テストが失敗している": [],
+            "承認済みなのにテストがない": [], "テストを書いたが結果がない（未実行）": [],
+            "テストが失敗している": [],
             "廃止されたのにテストが残っている": [], "要再確認": []}
     for t in rows:
         r, issue, prs = t["req"], t["issue"], t["prs"]
@@ -310,7 +312,8 @@ def cmd_trace(conn, args) -> int:
                       status_text(tests.get(r["id"]))])
         t_status = tests.get(r["id"])
         if r["state"] == "承認済み" and not t_status:
-            gaps["承認済みなのにテストがない"].append(r["id"])
+            key = "テストを書いたが結果がない（未実行）" if r["id"] in written else "承認済みなのにテストがない"
+            gaps[key].append(r["id"])
         if t_status and t_status["failed"]:
             gaps["テストが失敗している"].append(r["id"])
         if r["state"] == "廃止" and t_status:
@@ -362,9 +365,14 @@ def cmd_code_scan(conn, args) -> int:
     except FileNotFoundError as e:
         print(e, file=sys.stderr)
         return 1
-    print(f"コード中の要件 ID: {len(found)} 件（{args.label}）")
-    if found:
-        print(_table(["要件", "場所", "行"], [[f["req_id"], f"{f['path']}:{f['line']}", f["text"]] for f in found]))
+    codes = [f for f in found if f["kind"] == "code"]
+    tests = [f for f in found if f["kind"] == "test"]
+    print(f"コード中の `req:` コメント: {len(codes)} 件、要件 ID の付いたテスト: {len(tests)} 件（{args.label}）")
+    if codes:
+        print(_table(["要件", "場所", "行"], [[f["req_id"], f"{f['path']}:{f['line']}", f["text"]] for f in codes]))
+    if tests:
+        print(_table(["要件", "場所", "テスト"], [[f["req_id"], f"{f['path']}:{f['line']}", f["test_name"]]
+                                               for f in tests]))
     return 0
 
 
@@ -483,7 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--label", help="ブランチ名など、実行の見分けに使う名前")
     s.set_defaults(func=cmd_tests)
 
-    s = sub.add_parser("code-scan", help="コード中の `req: <ID>` コメントを探して記録する")
+    s = sub.add_parser("code-scan", help="コード中の `req: <ID>` コメントと、要件 ID の付いたテストを探して記録する")
     s.add_argument("dir")
     s.add_argument("--label", required=True, help="ブランチ名など。同じラベルの前回分は置き換える")
     s.add_argument("--commit")

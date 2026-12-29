@@ -34,6 +34,19 @@ CREATE TABLE IF NOT EXISTS code_refs (
     PRIMARY KEY (label, path, line, req_id)
 );
 
+-- テストのコードに書かれた要件 ID（pytest の `@pytest.mark.req("S-001")` など）。
+-- テスト結果（JUnit XML）が取り込まれていなくても、テストを書いたかどうかが分かる（段階6）。
+CREATE TABLE IF NOT EXISTS test_refs (
+    label      TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    line       INTEGER NOT NULL,
+    req_id     TEXT NOT NULL,
+    test_name  TEXT NOT NULL,
+    commit_sha TEXT NOT NULL DEFAULT '',
+    scanned_at TEXT NOT NULL,
+    PRIMARY KEY (label, path, line, req_id)
+);
+
 -- つながりごとの基準。どの版の要件に対して作られた（確認された）ものか。
 CREATE TABLE IF NOT EXISTS link_baselines (
     req_id             TEXT NOT NULL,
@@ -63,6 +76,10 @@ CREATE TABLE IF NOT EXISTS reviews (
 
 KIND_LABEL = {"pr": "PR", "test": "テスト", "code": "コード"}
 CODE_REF_RE = re.compile(r"\breq:\s*([A-Z]{1,4}-\d{2,5})\b")
+# テストの印。今は pytest の `@pytest.mark.req(...)` だけを読む（他の言語の書き方は未決定）。
+TEST_MARK_RE = re.compile(r"\bmark\.req\(([^)]*)\)")
+TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)\s*\(")
+TEST_ID_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z]{1,4})[-_](\d{2,5})(?![0-9])")
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache"}
 
 
@@ -200,9 +217,42 @@ def review_log(conn: sqlite3.Connection, req_id: str) -> list[dict]:
 # ---------------------------------------------------------------- コードの走査
 
 
+def _is_test_file(name: str) -> bool:
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def _scan_tests(path_text: str, lines: list[str], known: set[str]) -> list[dict]:
+    """テストのファイルから、要件 ID の付いたテスト関数を拾う。
+
+    `@pytest.mark.req("S-001")` の直後の関数と、名前に要件 ID（S_001 など）を含む関数を拾う。
+    JUnit XML の取り込み（test_results）と同じ2つのつなぎ方に合わせている。
+    """
+    found, pending = [], []
+    for i, line in enumerate(lines, start=1):
+        m = TEST_MARK_RE.search(line)
+        if m:
+            pending += [f"{a}-{b}" for a, b in TEST_ID_RE.findall(m.group(1))]
+            continue
+        d = TEST_DEF_RE.match(line)
+        if d:
+            name = d.group(1)
+            ids = pending + [f"{a}-{b}" for a, b in TEST_ID_RE.findall(name)]
+            for rid in dict.fromkeys(ids):
+                if rid in known:
+                    found.append({"path": path_text, "line": i, "req_id": rid, "test_name": name})
+            pending = []
+        elif line.strip() and not line.lstrip().startswith(("@", "#")):
+            pending = []  # 印の直後が関数でなければ捨てる
+    return found
+
+
 def scan_code(conn: sqlite3.Connection, root: str | Path, label: str, commit_sha: str = "") -> list[dict]:
-    """ディレクトリの中の `req: <ID>` コメントを探して記録する。同じラベルの前回分は置き換える。"""
+    """ディレクトリの中の `req: <ID>` コメントと、テストの要件 ID を探して記録する。
+
+    同じラベルの前回分は置き換える。返す行の kind は code（コメント）か test（テスト）。
+    """
     ensure_schema(conn)
+    known = {r[0] for r in conn.execute("SELECT id FROM requirements")}
     root = Path(root)
     if not root.is_dir():
         raise FileNotFoundError(f"ディレクトリがない: {root}")
@@ -215,16 +265,38 @@ def scan_code(conn: sqlite3.Connection, root: str | Path, label: str, commit_sha
                 text = path.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue  # バイナリなど
-            for i, line in enumerate(text.splitlines(), start=1):
+            rel = path.relative_to(root).as_posix()
+            lines = text.splitlines()
+            for i, line in enumerate(lines, start=1):
                 for rid in CODE_REF_RE.findall(line):
-                    found.append({"path": path.relative_to(root).as_posix(), "line": i,
+                    found.append({"kind": "code", "path": rel, "line": i,
                                   "req_id": rid, "text": line.strip()[:200]})
+            if _is_test_file(name):
+                found += [{"kind": "test", **t} for t in _scan_tests(rel, lines, known)]
     now = _now()
+    codes = [f for f in found if f["kind"] == "code"]
+    tests = [f for f in found if f["kind"] == "test"]
     with conn:
         conn.execute("DELETE FROM code_refs WHERE label = ?", (label,))
         conn.executemany(
             "INSERT OR IGNORE INTO code_refs (label, path, line, req_id, text, commit_sha, scanned_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [(label, f["path"], f["line"], f["req_id"], f["text"], commit_sha, now) for f in found])
+            [(label, f["path"], f["line"], f["req_id"], f["text"], commit_sha, now) for f in codes])
+        conn.execute("DELETE FROM test_refs WHERE label = ?", (label,))
+        conn.executemany(
+            "INSERT OR IGNORE INTO test_refs (label, path, line, req_id, test_name, commit_sha, scanned_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(label, f["path"], f["line"], f["req_id"], f["test_name"], commit_sha, now) for f in tests])
     refresh_baselines(conn)
     return found
+
+
+def test_refs_by_req(conn: sqlite3.Connection) -> dict[str, list[dict]]:
+    """要件ごとの、コードに書かれたテスト（ラベルをまたいで重複を除く）。"""
+    out: dict[str, list[dict]] = {}
+    for r in conn.execute("SELECT * FROM test_refs ORDER BY req_id, label, path, line"):
+        out.setdefault(r["req_id"], []).append(dict(r))
+    return out
+
+
+test_refs_by_req.__test__ = False  # pytest に拾わせない

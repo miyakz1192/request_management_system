@@ -102,7 +102,15 @@
           {% endfor %}
         </ul>
       </div>
-    {% else %}<div style="padding:8px 12px" class="dim">この要件のテストはまだありません。</div>{% endfor %}
+    {% else %}<div style="padding:8px 12px" class="dim">{% if written_tests %}テストのコードはありますが、結果（JUnit XML）はまだ取り込まれていません。{% else %}この要件のテストはまだありません。{% endif %}</div>{% endfor %}
+    {% if written_tests %}
+      <div style="padding:8px 12px; border-top:1px solid var(--line)">
+        <span class="dim">コードに書かれたテスト（<code>code-scan</code> で記録）</span>
+        <ul class="plain">
+          {% for w in written_tests %}<li><span class="dim">{{ w.label }}{% if w.commit_sha %} @{{ w.commit_sha[:7] }}{% endif %}</span> <span class="id">{{ w.path }}:{{ w.line }} {{ w.test_name }}</span></li>{% endfor %}
+        </ul>
+      </div>
+    {% endif %}
   </div>
   {% endif %}
 
