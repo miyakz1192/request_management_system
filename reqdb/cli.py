@@ -9,11 +9,14 @@
   uv run python -m reqdb diff 1 2
   uv run python -m reqdb add FR-0001 --kind 機能要件 --title ... --body ... --parent R-001
   uv run python -m reqdb edit FR-0001 --state 承認済み
-  uv run python -m reqdb issues --repo owner/name [--dry-run]
-  uv run python -m reqdb prs --repo owner/name
+  uv run python -m reqdb repo add owner/name [--default]
+  uv run python -m reqdb repo list
+  uv run python -m reqdb assign S-003-A owner/name      （--none で外す）
+  uv run python -m reqdb issues [--repo owner/name] [--dry-run]   （--repo なしは登録済みすべて）
+  uv run python -m reqdb prs [--repo owner/name]
   uv run python -m reqdb trace
-  uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ>
-  uv run python -m reqdb code-scan <dir> --label <ブランチ> --commit <SHA>
+  uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ> [--repo owner/name]
+  uv run python -m reqdb code-scan <dir> --label <ブランチ> --commit <SHA> [--repo owner/name]
   uv run python -m reqdb suspects
   uv run python -m reqdb review S-006 [--kind pr|test|code] [--ref <参照>] --note "..."
   portreg exec request_management_system -- uv run python -m reqdb serve
@@ -31,6 +34,7 @@ from .db import connect
 from .edit import ReadOnlyRecord, add_requirement, edit_requirement
 from .github_client import GitHubClient, GitHubError
 from .github_sync import link_existing_issues, sync_issues, sync_pulls, trace_rows
+from .repos import RepoError, add_repo, assign, default_repo, list_repos, remove_repo
 from .suspects import find_suspects, review, scan_code, suspects_by_req, test_refs_by_req
 from .test_results import TestImportRejected, import_junit, latest_test_status, status_text
 from .excel_import import ImportRejected, ImportResult, compare_imports, import_excel
@@ -249,51 +253,105 @@ def cmd_edit(conn, args) -> int:
 # ---------------------------------------------------------------- GitHub
 
 
-def _client(args) -> GitHubClient:
+def _clients(conn, args) -> list[GitHubClient]:
+    """--repo（なければ REQDB_GITHUB_REPO）があればそれだけ、なければ登録済みのリポジトリすべて。"""
     repo = args.repo or os.environ.get("REQDB_GITHUB_REPO")
-    if not repo:
-        raise GitHubError("リポジトリを --repo か環境変数 REQDB_GITHUB_REPO で指定する")
-    return GitHubClient(repo)
+    if repo:
+        return [GitHubClient(repo)]
+    names = [r["name"] for r in list_repos(conn)]
+    if not names:
+        raise GitHubError("リポジトリが登録されていない。reqdb repo add owner/name --default で登録する")
+    return [GitHubClient(n) for n in names]
 
 
 def cmd_issues(conn, args) -> int:
+    head = "Issue の同期（試し・GitHub は変えていない）" if args.dry_run else "Issue の同期"
     try:
-        client = _client(args)
-        if args.link_only:
-            actions = link_existing_issues(conn, client)
-        else:
-            actions = sync_issues(conn, client, dry_run=args.dry_run)
+        for client in _clients(conn, args):
+            if args.link_only:
+                actions = link_existing_issues(conn, client)
+            else:
+                actions = sync_issues(conn, client, dry_run=args.dry_run)
+            print(f"{head}: {client.repo}")
+            if not actions:
+                print("  変化なし")
+                continue
+            print(_table(["ID", "操作", "Issue", "メモ"],
+                         [[a.req_id, a.action, f"#{a.number}" if a.number else "-", a.note] for a in actions]))
     except GitHubError as e:
         print(f"GitHub との同期に失敗した: {e}", file=sys.stderr)
         return 4
-    head = "Issue の同期（試し・GitHub は変えていない）" if args.dry_run else "Issue の同期"
-    print(f"{head}: {client.repo}")
-    if not actions:
-        print("  変化なし")
-        return 0
-    print(_table(["ID", "操作", "Issue", "メモ"],
-                 [[a.req_id, a.action, f"#{a.number}" if a.number else "-", a.note] for a in actions]))
     return 0
 
 
 def cmd_prs(conn, args) -> int:
     try:
-        client = _client(args)
-        rows = sync_pulls(conn, client)
+        for client in _clients(conn, args):
+            rows = sync_pulls(conn, client)
+            print(f"PR の読み取り: {client.repo}  Closes #N のつながり {len(rows)} 件")
+            if rows:
+                print(_table(["PR", "状態", "Issue", "要件", "タイトル"],
+                             [[f"#{r['pr_number']}", "マージ済み" if r["merged"] else r["state"],
+                               f"#{r['issue_number']}", r["req_id"] or "（要件の Issue ではない）", r["title"]]
+                              for r in rows]))
     except GitHubError as e:
         print(f"PR の読み取りに失敗した: {e}", file=sys.stderr)
         return 4
-    print(f"PR の読み取り: {client.repo}  Closes #N のつながり {len(rows)} 件")
-    if rows:
-        print(_table(["PR", "状態", "Issue", "要件", "タイトル"],
-                     [[f"#{r['pr_number']}", "マージ済み" if r["merged"] else r["state"],
-                       f"#{r['issue_number']}", r["req_id"] or "（要件の Issue ではない）", r["title"]]
-                      for r in rows]))
+    return 0
+
+
+def cmd_repo(conn, args) -> int:
+    if args.action != "list" and not args.name:
+        print(f"reqdb repo {args.action} owner/name のようにリポジトリを指定する", file=sys.stderr)
+        return 1
+    try:
+        if args.action == "add":
+            add_repo(conn, args.name, default=args.default)
+            print(f"{args.name} を登録した" + ("（既定のリポジトリ）" if args.default else ""))
+        elif args.action == "default":
+            add_repo(conn, args.name, default=True)
+            print(f"{args.name} を既定のリポジトリにした")
+        elif args.action == "remove":
+            remove_repo(conn, args.name)
+            print(f"{args.name} の登録を外した（GitHub の Issue はそのまま）")
+    except RepoError as e:
+        print(e, file=sys.stderr)
+        return 1
+    rows = list_repos(conn)
+    if not rows:
+        print("登録されたリポジトリはない")
+        return 0
+    print(_table(["リポジトリ", "既定", "割り当てた要件", "登録日時"],
+                 [[r["name"], "既定" if r["is_default"] else "", r["n_assigned"], r["added_at"]] for r in rows]))
+    print("\n割り当てのない要件は既定のリポジトリに Issue を置く。親要件（子要件を持つ要件）には置かない。")
+    return 0
+
+
+def cmd_assign(conn, args) -> int:
+    if bool(args.repo) == bool(args.none):
+        print("リポジトリ（owner/name）か --none のどちらかを指定する", file=sys.stderr)
+        return 1
+    try:
+        assign(conn, args.id, None if args.none else args.repo)
+    except RepoError as e:
+        print(e, file=sys.stderr)
+        return 1
+    if args.none:
+        d = default_repo(conn)
+        print(f"{args.id}: 割り当てを外した（既定のリポジトリ {d or '（なし）'} に置く）")
+    else:
+        print(f"{args.id} → {args.repo}")
+    old = conn.execute("SELECT repo, number, state FROM issue_links WHERE req_id = ? AND repo != ?",
+                       (args.id, args.repo or default_repo(conn) or "")).fetchall()
+    for o in old:
+        if o["state"] == "open":
+            print(f"  注意: {o['repo']} に開いた Issue #{o['number']} がある。次の同期で新しいリポジトリに"
+                  " Issue を作るので、古いほうは手で閉じる")
     return 0
 
 
 def cmd_trace(conn, args) -> int:
-    rows = trace_rows(conn, args.repo or os.environ.get("REQDB_GITHUB_REPO"))
+    rows = trace_rows(conn)
     tests = latest_test_status(conn)
     sus = suspects_by_req(conn)
     written = test_refs_by_req(conn)
@@ -303,11 +361,19 @@ def cmd_trace(conn, args) -> int:
             "承認済みなのにテストがない": [], "テストを書いたが結果がない（未実行）": [],
             "テストが失敗している": [],
             "廃止されたのにテストが残っている": [], "要再確認": []}
+    gaps["リポジトリが決まっていない"] = []
     for t in rows:
         r, issue, prs = t["req"], t["issue"], t["prs"]
         state = r["state"] + ("（消失）" if r["missing_from_source"] else "")
+        if t["parent"]:  # 親要件は Issue・PR・テストを持たない（子要件の行を見る）
+            table.append([t["need_id"] or "-", r["parent_id"] or "-", r["id"], state,
+                          "（子要件: " + ", ".join(t["children"]) + "）", "-", "-", "-"])
+            continue
+        if r["state"] == "承認済み" and not r["missing_from_source"] and not t["repo"] and not issue:
+            gaps["リポジトリが決まっていない"].append(r["id"])
         pr_text = ", ".join(f"#{p['pr_number']}" + ("✓" if p["merged"] else "") for p in prs) or "-"
         table.append([t["need_id"] or "-", r["parent_id"] or "-", r["id"], state,
+                      (t["repo"] or "未定").split("/")[-1],
                       f"#{issue['number']} {issue['state']}" if issue else "-", pr_text,
                       status_text(tests.get(r["id"]))])
         t_status = tests.get(r["id"])
@@ -321,23 +387,30 @@ def cmd_trace(conn, args) -> int:
         if r["id"] in sus:
             gaps["要再確認"].append(f"{r['id']}（" + ", ".join(
                 f"{s['kind_label']} {s['ref']}" for s in sus[r["id"]]) + "）")
-        if r["state"] == "承認済み" and not issue:
+        if r["state"] == "承認済み" and not issue and t["repo"]:
             gaps["承認済みなのに Issue がない"].append(r["id"])
         if issue and issue["state"] == "open" and not prs:
             gaps["Issue があるのに PR がない"].append(r["id"])
         if (r["state"] == "承認済み" and not r["missing_from_source"] and issue
                 and issue["state"] != "open" and not any(p["merged"] for p in prs)):
             gaps["Issue が閉じているのにマージ済みの PR がない"].append(r["id"])
-    print(_table(["要望", "要求", "要件", "状態", "Issue", "PR（✓=マージ済み）", "テスト（成功/数）"], table))
+    print(_table(["要望", "要求/親", "要件", "状態", "リポジトリ", "Issue", "PR（✓=マージ済み）", "テスト（成功/数）"],
+                 table))
     for name, ids in gaps.items():
         if ids:
             print(f"\n{name}: {', '.join(ids)}")
     return 0
 
 
+def _label(repo: str | None, label: str) -> str:
+    """リポジトリが複数あると、ブランチ名（main など）が重なる。--repo があれば名前を前に付ける。"""
+    return f"{repo.split('/')[-1]}:{label}" if repo else label
+
+
 def cmd_tests(conn, args) -> int:
     try:
-        res = import_junit(conn, args.file, commit_sha=args.commit or "", label=args.label or "")
+        res = import_junit(conn, args.file, commit_sha=args.commit or "",
+                           label=_label(args.repo, args.label or ""))
     except TestImportRejected as e:
         print(f"取り込みを中止した: {e}", file=sys.stderr)
         return 2
@@ -361,13 +434,14 @@ def cmd_tests(conn, args) -> int:
 
 def cmd_code_scan(conn, args) -> int:
     try:
-        found = scan_code(conn, args.dir, label=args.label, commit_sha=args.commit or "")
+        found = scan_code(conn, args.dir, label=_label(args.repo, args.label), commit_sha=args.commit or "")
     except FileNotFoundError as e:
         print(e, file=sys.stderr)
         return 1
     codes = [f for f in found if f["kind"] == "code"]
     tests = [f for f in found if f["kind"] == "test"]
-    print(f"コード中の `req:` コメント: {len(codes)} 件、要件 ID の付いたテスト: {len(tests)} 件（{args.label}）")
+    print(f"コード中の `req:` コメント: {len(codes)} 件、要件 ID の付いたテスト: {len(tests)} 件"
+          f"（{_label(args.repo, args.label)}）")
     if codes:
         print(_table(["要件", "場所", "行"], [[f["req_id"], f"{f['path']}:{f['line']}", f["text"]] for f in codes]))
     if tests:
@@ -412,7 +486,7 @@ def cmd_serve(conn, args) -> int:
     from .web import serve  # Flask は画面を出すときだけ読み込む
 
     conn.close()
-    return serve(args.db, args.repo)
+    return serve(args.db)
 
 
 # ---------------------------------------------------------------- 引数
@@ -481,20 +555,33 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--repo", help=repo_help)
     s.set_defaults(func=cmd_prs)
 
-    s = sub.add_parser("trace", help="要望→要求→要件→Issue→PR のつながり")
-    s.add_argument("--repo", help=repo_help)
+    s = sub.add_parser("trace", help="要望→要求→要件→リポジトリ→Issue→PR のつながり")
     s.set_defaults(func=cmd_trace)
+
+    s = sub.add_parser("repo", help="管理対象のリポジトリを登録する・一覧する")
+    s.add_argument("action", nargs="?", default="list", choices=["list", "add", "default", "remove"])
+    s.add_argument("name", nargs="?", help="owner/name")
+    s.add_argument("--default", action="store_true", help="既定のリポジトリにする（割り当てのない要件の行き先）")
+    s.set_defaults(func=cmd_repo)
+
+    s = sub.add_parser("assign", help="要件にリポジトリを割り当てる（親要件には付けない）")
+    s.add_argument("id")
+    s.add_argument("repo", nargs="?", help="owner/name（登録済みのもの）")
+    s.add_argument("--none", action="store_true", help="割り当てを外し、既定のリポジトリに戻す")
+    s.set_defaults(func=cmd_assign)
 
     s = sub.add_parser("tests", help="テスト結果（JUnit XML）を取り込んで要件とつなぐ")
     s.add_argument("file")
     s.add_argument("--commit", help="テストを走らせたコミット")
     s.add_argument("--label", help="ブランチ名など、実行の見分けに使う名前")
+    s.add_argument("--repo", help="テストを走らせたリポジトリ（ラベルの前に名前を付ける）")
     s.set_defaults(func=cmd_tests)
 
     s = sub.add_parser("code-scan", help="コード中の `req: <ID>` コメントと、要件 ID の付いたテストを探して記録する")
     s.add_argument("dir")
     s.add_argument("--label", required=True, help="ブランチ名など。同じラベルの前回分は置き換える")
     s.add_argument("--commit")
+    s.add_argument("--repo", help="読んだリポジトリ（ラベルの前に名前を付ける）")
     s.set_defaults(func=cmd_code_scan)
 
     s = sub.add_parser("suspects", help="要再確認のつながりを出す")
@@ -508,7 +595,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_review)
 
     s = sub.add_parser("serve", help="閲覧専用の画面を出す（portreg exec 経由で起動する）")
-    s.add_argument("--repo", help=repo_help)
     s.set_defaults(func=cmd_serve)
     return p
 

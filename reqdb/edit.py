@@ -41,6 +41,29 @@ def _check(values: dict) -> None:
         raise ValueError(f"知らない状態「{values['state']}」（{', '.join(STATES)}）")
 
 
+# 親として認める層。要件の親には要件も認める（複数リポジトリにまたがる要件を子要件に分けるため。段階6）。
+PARENT_LAYERS = {"要求": ("要望",), "要件": ("要求", "要件")}
+
+
+def _check_parent(conn, rid: str, layer: str, parent_id: str) -> None:
+    if not parent_id:
+        return
+    p = conn.execute("SELECT layer FROM requirements WHERE id = ?", (parent_id,)).fetchone()
+    if p is None:
+        raise ValueError(f"親 {parent_id} はない")
+    allowed = PARENT_LAYERS.get(layer, ())
+    if p["layer"] not in allowed:
+        raise ValueError(f"{layer}の親は{'か'.join(allowed) or 'なし'}（{parent_id} は{p['layer']}）")
+    # 親をたどって自分に戻るなら輪になる。
+    seen, cur = {rid}, parent_id
+    while cur:
+        if cur in seen:
+            raise ValueError(f"親子が輪になる（{parent_id} の親をたどると {rid} に戻る）")
+        seen.add(cur)
+        row = conn.execute("SELECT parent_id FROM requirements WHERE id = ?", (cur,)).fetchone()
+        cur = row["parent_id"] if row else ""
+
+
 def _record_change(conn, rid, kind, fields, content_changed, before, after):
     conn.execute(
         "INSERT INTO changes (import_id, req_id, change_type, changed_fields, content_changed,"
@@ -67,6 +90,7 @@ def add_requirement(conn: sqlite3.Connection, **values) -> dict:
     rec = {f: "" for f in FIELD_MAP.values()}
     rec.update(values)
     rec.update(version=1, updated_on=_today(), layer=KIND_LAYER[rec["kind"]])
+    _check_parent(conn, rid, rec["layer"], rec["parent_id"])
     rec["state"] = rec["state"] or "下書き"
     if rec["state"] == APPROVED:
         rec["approved_on"] = _today()
@@ -96,6 +120,8 @@ def edit_requirement(conn: sqlite3.Connection, rid: str, **values) -> list[str]:
     before = dict(row)
     after = {**before, **values}
     after["layer"] = KIND_LAYER[after["kind"]]
+    if "parent_id" in values or "kind" in values:
+        _check_parent(conn, rid, after["layer"], after["parent_id"])
     fields = [f for f in values if before[f] != after[f]]
     if not fields:
         return []

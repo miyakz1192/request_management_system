@@ -185,7 +185,7 @@ def test_PR_から要件をたどれる(conn):
     rows = sync_pulls(conn, gh)
     assert {(r["pr_number"], r["req_id"]) for r in rows} == {(pr1, "S-002"), (pr2, "S-012"), (pr2, None)}
 
-    trace = {t["req"]["id"]: t for t in trace_rows(conn, gh.repo)}
+    trace = {t["req"]["id"]: t for t in trace_rows(conn)}
     assert trace["S-002"]["need_id"] == "N-001"
     assert [p["pr_number"] for p in trace["S-002"]["prs"]] == [pr1]
     assert trace["S-002"]["prs"][0]["merged"] == 1
@@ -283,7 +283,7 @@ def test_実装せずに閉じた_Issue_は抜けとして出す(conn):
     assert sync_issues(conn, gh) == []  # どちらも開き直さない
     sync_pulls(conn, gh)
     ensure_schemas(conn)
-    rows = {row["sys"]["id"]: row["gaps"] for row in matrix(conn, gh.repo)["rows"] if row.get("sys")}
+    rows = {row["sys"]["id"]: row["gaps"] for row in matrix(conn)["rows"] if row.get("sys")}
     assert "closed-no-pr" in rows["S-003"]
     assert "closed-no-pr" not in rows["S-002"] and gh.issues[s002]["state"] == "closed"
 

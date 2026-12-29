@@ -76,7 +76,7 @@
     <a href="/" class="{{ 'on' if request.path == '/' }}">トレースマトリクス</a>
     <a href="/imports" class="{{ 'on' if request.path == '/imports' }}">取り込み履歴</a>
   </nav>
-  <span class="meta">閲覧専用 · {{ db_name }}{% if repo %} · {{ repo }}{% endif %}</span>
+  <span class="meta">閲覧専用 · {{ db_name }}{% if repos %} · リポジトリ {{ repos|length }}{% endif %}</span>
 </header>
 <main>{% block main %}{% endblock %}</main>
 </body>
