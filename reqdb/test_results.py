@@ -171,6 +171,9 @@ def import_junit(conn: sqlite3.Connection, path: str | Path, commit_sha: str = "
             conn.executemany(
                 "INSERT OR IGNORE INTO test_links (run_id, test_id, req_id) VALUES (?, ?, ?)",
                 [(run_id, c.test_id, rid) for rid in c.req_ids])
+    from .suspects import refresh_baselines
+
+    refresh_baselines(conn)
     return result
 
 

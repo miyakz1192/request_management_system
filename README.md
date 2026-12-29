@@ -18,7 +18,7 @@ ChatGPT が正本の行は取り込み専用で、本システムでは編集も
 | 2 | 承認済みの要件を GitHub Issue にし、PR の `Closes #N` を読む | 済み（`reqdb issues` / `prs` / `trace`） |
 | 3 | テストの要件タグと JUnit XML の結果を取り込む | 済み（`reqdb tests`） |
 | 4 | トレースマトリクスと要件詳細の画面（閲覧のみ） | 済み（`reqdb serve`） |
-| 5 | 中身が変わった要件の下流を要再確認にする | これから |
+| 5 | 中身が変わった要件の下流を要再確認にする | 済み（`reqdb suspects` / `review` / `code-scan`） |
 
 ## 使い方
 
@@ -48,6 +48,16 @@ uv run python -m reqdb trace                 # 要望→要求→要件→Issue�
 
 # テスト結果（JUnit XML）を取り込む
 uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ名>
+
+# コード中の `req: <ID>` コメントを記録する（安全・法令に関わる要件だけに付ける運用）
+uv run python -m reqdb code-scan ../inquiry-triage-poc --label <ブランチ名> --commit <SHA>
+
+# 要再確認を見る・見直したら確認済みにする
+uv run python -m reqdb suspects
+uv run python -m reqdb review S-006 --kind test --note "3年で確かめるよう直した"
+
+# DB を作り直したとき、GitHub を変えずに既存の Issue を対応付けるだけ行う
+uv run python -m reqdb issues --link-only
 
 # 閲覧専用の画面。ポートは portreg が決める（番号はコードにも README にも書かない）
 portreg exec request_management_system -- uv run python -m reqdb serve
@@ -115,3 +125,17 @@ def test_どれにも当たらなければその他():
 
 画面は DB を読み取り専用（SQLite の `mode=ro`）で開き、編集の操作は持たない。
 起動には環境変数 `PORT` と `BIND` が要り、どちらも `portreg exec` が入れる。
+
+## 要再確認（suspect link）
+
+PR・テスト・コード（`# req: <ID>` コメント）と要件のつながりを初めて見たとき、その時点の
+要件の版を「基準」として記録する。要件の中身が基準から変わったか、要件が廃止されたら、
+そのつながりは要再確認になる。
+
+- 判定は中身（種別・タイトル・本文・親・重要度・根拠ルール）のハッシュで行う。状態や承認日だけの変更では付かない。
+- 要件を取り込む・編集する前に基準を記録するので、変更の前からあったつながりは変更前の版を基準に持つ。
+- **テストを走らせ直しても消えない。** テストが緑でも、確かめているのは古い中身かもしれないため。
+  人が見直して `reqdb review` で確認済みにしたときだけ、基準を今の版に進める（記録が残る）。
+- PR の `Closes` が消えた、テストが消えたなど、つながり自体がなくなったものは出さない。
+- Issue は DB から作り直すので要再確認の対象にしない（`reqdb issues` で最新になる）。
+- 取り込み結果・`reqdb trace`・`reqdb suspects`・画面（マトリクスの「要再確認」、要件詳細の枠）に出る。

@@ -312,6 +312,11 @@ def import_excel(
     if dry_run:
         return result
 
+    # 変更を入れる前に、基準のないつながりへ今の（変更前の）版を基準として付ける。
+    from .suspects import refresh_baselines
+
+    refresh_baselines(conn)
+
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
     now = _now()
     with conn:  # 1トランザクション。途中で失敗したら何も残らない。

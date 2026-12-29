@@ -9,9 +9,12 @@ from .github_sync import ensure_schema as ensure_github_schema
 from .model import APPROVED, CONTENT_FIELDS, COLUMN_OF, FIELD_MAP, ORIGIN_LABEL, RETIRED
 from .test_results import ensure_schema as ensure_test_schema
 from .test_results import latest_test_status
+from .suspects import ensure_schema as ensure_suspect_schema
+from .suspects import review_log, suspects_by_req
 
 # 抜けの種類。画面の絞り込みと凡例に使う。
 GAPS = {
+    "suspect": "要再確認",
     "no-sys": "有効な要件がない要求",
     "no-issue": "Issue がない",
     "no-pr": "PR がない",
@@ -25,6 +28,7 @@ GAPS = {
 def ensure_schemas(conn: sqlite3.Connection) -> None:
     ensure_github_schema(conn)
     ensure_test_schema(conn)
+    ensure_suspect_schema(conn)
 
 
 def _issue_links(conn, repo):
@@ -69,6 +73,7 @@ def matrix(conn: sqlite3.Connection, repo: str | None = None) -> dict:
     issues = _issue_links(conn, repo)
     prs = _prs_by_issue(conn)
     tests = latest_test_status(conn)
+    sus = suspects_by_req(conn)
 
     rows: list[dict] = []
     placed: set[str] = set()
@@ -78,8 +83,13 @@ def matrix(conn: sqlite3.Connection, repo: str | None = None) -> dict:
         pr_list = prs.get((issue["repo"], issue["number"]), []) if issue else []
         test = tests.get(s["id"])
         placed.add(s["id"])
+        row_sus = sus.get(s["id"], [])
+        gaps = (["suspect"] if row_sus else []) + _sys_gaps(s, issue, pr_list, test)
         return {"need": need, "req": req, "sys": s, "issue": issue, "prs": pr_list,
-                "test": test, "gaps": _sys_gaps(s, issue, pr_list, test)}
+                "test": test, "gaps": gaps,
+                "suspect_prs": {x["ref"].rsplit("#", 1)[-1] for x in row_sus if x["kind"] == "pr"},
+                "suspect_test": any(x["kind"] == "test" for x in row_sus),
+                "suspect_code": any(x["kind"] == "code" for x in row_sus)}
 
     for need in [r for r in reqs.values() if r["layer"] == "要望"]:
         placed.add(need["id"])
@@ -175,11 +185,15 @@ def detail(conn: sqlite3.Connection, rid: str, repo: str | None = None) -> dict 
         "SELECT * FROM warnings WHERE req_id = ? ORDER BY id DESC", (rid,))]
 
     fields = [(col, r[f]) for col, f in FIELD_MAP.items() if f not in ("id", "title", "body")]
+    suspects = suspects_by_req(conn).get(rid, [])
+    code_refs = [dict(c) for c in conn.execute(
+        "SELECT * FROM code_refs WHERE req_id = ? ORDER BY label, path, line", (rid,))]
     return {
         "r": r, "origin_label": ORIGIN_LABEL[r["origin"]], "fields": fields,
         "ancestors": ancestors, "children": kids, "issue": issue, "prs": prs,
         "test_runs": test_runs, "history": _history(conn, rid), "warnings": warnings,
-        "gaps": _detail_gaps(r, issue, prs, kids, latest_test_status(conn).get(rid)),
+        "gaps": (["suspect"] if suspects else []) + _detail_gaps(r, issue, prs, kids, latest_test_status(conn).get(rid)),
+        "suspects": suspects, "code_refs": code_refs, "reviews": review_log(conn, rid),
         "column_of": COLUMN_OF,
     }
 
