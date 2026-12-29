@@ -17,7 +17,7 @@ ChatGPT が正本の行は取り込み専用で、本システムでは編集も
 | 1 | 要求管理DB（SQLite）と Excel 取り込み | 済み（`reqdb/`） |
 | 2 | 承認済みの要件を GitHub Issue にし、PR の `Closes #N` を読む | 済み（`reqdb issues` / `prs` / `trace`） |
 | 3 | テストの要件タグと JUnit XML の結果を取り込む | 済み（`reqdb tests`） |
-| 4 | トレースマトリクスと要件詳細の画面（閲覧のみ） | これから |
+| 4 | トレースマトリクスと要件詳細の画面（閲覧のみ） | 済み（`reqdb serve`） |
 | 5 | 中身が変わった要件の下流を要再確認にする | これから |
 
 ## 使い方
@@ -48,6 +48,10 @@ uv run python -m reqdb trace                 # 要望→要求→要件→Issue�
 
 # テスト結果（JUnit XML）を取り込む
 uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ名>
+
+# 閲覧専用の画面。ポートは portreg が決める（番号はコードにも README にも書かない）
+portreg exec request_management_system -- uv run python -m reqdb serve
+portreg show request_management_system       # 割り当てたポートの確認
 
 uv run pytest                                # テスト（GitHub は偽物を使う）
 ```
@@ -97,3 +101,17 @@ def test_どれにも当たらなければその他():
 - 要件ごとに、その要件のテストを含む一番新しい実行の結果を見る。ブランチごとに取り込んでもよい。
 - DB にない ID、要件でない ID（要望・要求）、廃止された要件・未承認の要件を指すテストは警告する。
 - `trace` に、テストのない承認済み要件、失敗しているテスト、廃止されたのに残っているテストを出す。
+
+## 画面（閲覧のみ）
+
+| 画面 | URL | 中身 |
+|---|---|---|
+| トレースマトリクス | `/` | 要望→要求→要件→Issue→PR→テスト を1行ずつ。抜けを赤い印で出し、種類ごとに絞り込める |
+| 要件詳細 | `/req/<ID>` | 本文・項目、上位（要望・要求）と下位、Issue・PR・テストの実行ごとの結果、変更履歴（前後の差分）、取り込み時の警告 |
+| 取り込み履歴 | `/imports` | 取り込んだ書き出しの一覧 |
+
+マトリクスで出す抜け: 有効な要件がない要求 / Issue がない / PR がない / テストがない / テスト失敗 /
+廃止なのにテストが残る / 正本から消えた。
+
+画面は DB を読み取り専用（SQLite の `mode=ro`）で開き、編集の操作は持たない。
+起動には環境変数 `PORT` と `BIND` が要り、どちらも `portreg exec` が入れる。

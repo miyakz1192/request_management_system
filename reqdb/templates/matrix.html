@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% from "_macros.html" import state, reqlink, test_cell, pr_list, issue_cell %}
+{% block title %}トレースマトリクス{% endblock %}
+{% block main %}
+<h1>トレースマトリクス</h1>
+<p class="lead">要望 → 要求 → 要件 → Issue → PR → テスト を1行ずつ並べています。赤い印が抜けです。
+{% if last_import %}最新の取り込み: #{{ last_import.id }} {{ last_import.file_name }}（{{ last_import.imported_at }}）{% endif %}</p>
+
+<div class="tiles">
+  <div class="card tile"><div class="n">{{ summary.needs }} / {{ summary.reqs }} / {{ summary.systems }}</div><div class="l">要望 / 要求 / 要件</div></div>
+  <div class="card tile"><div class="n">{{ summary.approved }}</div><div class="l">承認済みの要件</div></div>
+  <div class="card tile"><div class="n">{{ summary.with_issue }}</div><div class="l">Issue のある要件</div></div>
+  <div class="card tile"><div class="n">{{ summary.with_test }}</div><div class="l">テストのある要件</div></div>
+</div>
+
+<div class="chips">
+  <span class="dim">抜けで絞る:</span>
+  <a class="chip {{ 'on' if not gap }}" href="/{{ '?hide_retired=1' if hide_retired }}">すべて</a>
+  {% for k, label in GAPS.items() %}
+    <a class="chip {{ 'on' if gap == k }}" href="/?gap={{ k }}{{ '&hide_retired=1' if hide_retired }}">{{ label }}<span class="c">{{ summary.gaps[k] }}</span></a>
+  {% endfor %}
+  <span style="margin-left:12px"></span>
+  <a class="chip {{ 'on' if hide_retired }}" href="/?{{ 'gap=' ~ gap ~ '&' if gap }}hide_retired={{ '0' if hide_retired else '1' }}">廃止を隠す</a>
+</div>
+
+<div class="card" style="overflow-x:auto">
+<table>
+  <thead><tr>
+    <th>要望</th><th>要求</th><th>要件</th><th>状態</th><th>正本</th><th>Issue</th><th>PR</th><th>テスト</th><th>抜け</th>
+  </tr></thead>
+  <tbody>
+  {% set ns = namespace(need=None, req=None) %}
+  {% for row in rows %}
+    {% set s = row.sys %}
+    <tr class="{{ 'retired' if s and s.state == '廃止' }} {{ 'gaprow' if row.gaps }}">
+      <td>{% if row.need and row.need.id != ns.need %}{{ reqlink(row.need) }}{% elif row.need %}<span class="dim id">〃</span>{% endif %}</td>
+      <td>{% if row.req and (row.req.id != ns.req or row.need and row.need.id != ns.need) %}{{ reqlink(row.req) }}{% elif row.req %}<span class="dim id">〃</span>{% else %}<span class="dim">-</span>{% endif %}</td>
+      <td class="s">{% if s %}<a class="id" href="/req/{{ s.id }}">{{ s.id }}</a> <span class="title">{{ s.title }}</span>
+          {% if s.importance == '高' %} <span class="badge gap" title="安全・法令に関わる">高</span>{% endif %}
+          {% else %}<span class="dim">（なし）</span>{% endif %}</td>
+      <td class="s">{% if s %}{{ state(s.state) }}{% endif %}</td>
+      <td class="s">{% if s %}<span class="badge origin">{{ ORIGIN_LABEL[s.origin] }}</span>{% endif %}</td>
+      <td class="s">{% if s %}{{ issue_cell(row.issue) }}{% endif %}</td>
+      <td class="s">{% if s %}{{ pr_list(row.prs) }}{% endif %}</td>
+      <td class="s">{% if s %}{{ test_cell(row.test) }}{% endif %}</td>
+      <td>{% for g in row.gaps %}<span class="badge gap">{{ GAPS[g] }}</span> {% endfor %}</td>
+    </tr>
+    {% set ns.need = row.need.id if row.need else None %}{% set ns.req = row.req.id if row.req else None %}
+  {% else %}
+    <tr><td colspan="9" class="dim">該当する行はありません。</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

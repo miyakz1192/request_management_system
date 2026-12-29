@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}取り込み履歴{% endblock %}
+{% block main %}
+<h1>取り込み履歴</h1>
+<p class="lead">正本の書き出しを取り込んだ記録です。取り込み1回が1つの版になります。</p>
+<div class="card"><table>
+  <thead><tr><th>#</th><th>日時</th><th>ファイル</th><th>正本</th><th>行数</th><th>差分</th><th>警告</th><th>SHA-256</th></tr></thead>
+  <tbody>
+  {% for i in imports %}
+    <tr><td>{{ i.id }}</td><td>{{ i.imported_at }}</td><td>{{ i.file_name }}</td>
+        <td><span class="badge origin">{{ ORIGIN_LABEL[i.origin] }}</span></td><td>{{ i.row_count }}</td>
+        <td>{{ i.n_changes }}</td><td>{% if i.n_warnings %}<span class="ng">{{ i.n_warnings }}</span>{% else %}0{% endif %}</td>
+        <td class="id dim">{{ i.file_sha256[:12] }}</td></tr>
+  {% else %}<tr><td colspan="8" class="dim">まだ取り込んでいません。</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}

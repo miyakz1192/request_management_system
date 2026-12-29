@@ -1,0 +1,16 @@
+{% macro state(s) %}<span class="badge st-{{ s }}">{{ s }}</span>{% endmacro %}
+{% macro reqlink(r) %}{% if r %}<a class="id" href="/req/{{ r.id }}">{{ r.id }}</a> {{ r.title }}{% endif %}{% endmacro %}
+{% macro test_cell(t) -%}
+  {%- if t -%}
+    <span class="{{ 'ng' if t.failed else 'ok' }}">{{ '✗' if t.failed else '✓' }} {{ t.passed }}/{{ t.total }}</span>
+    {% if t.commit_sha %}<span class="dim id">@{{ t.commit_sha[:7] }}</span>{% endif %}
+  {%- else -%}<span class="dim">-</span>{%- endif -%}
+{%- endmacro %}
+{% macro pr_list(prs) -%}
+  {%- for p in prs -%}
+    <a href="{{ p.url }}" title="{{ p.title }}">#{{ p.pr_number }}</a>{% if p.merged %} <span class="ok">マージ済</span>{% elif p.state == 'open' %} <span class="dim">open</span>{% else %} <span class="dim">closed</span>{% endif %}{% if not loop.last %}<br>{% endif %}
+  {%- else -%}<span class="dim">-</span>{%- endfor -%}
+{%- endmacro %}
+{% macro issue_cell(i) -%}
+  {%- if i -%}<a href="{{ i.url }}">#{{ i.number }}</a> <span class="dim">{{ i.state }}</span>{%- else -%}<span class="dim">-</span>{%- endif -%}
+{%- endmacro %}

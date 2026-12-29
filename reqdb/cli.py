@@ -13,6 +13,7 @@
   uv run python -m reqdb prs --repo owner/name
   uv run python -m reqdb trace
   uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ>
+  portreg exec request_management_system -- uv run python -m reqdb serve
 """
 
 from __future__ import annotations
@@ -332,6 +333,13 @@ def cmd_tests(conn, args) -> int:
     return 0
 
 
+def cmd_serve(conn, args) -> int:
+    from .web import serve  # Flask は画面を出すときだけ読み込む
+
+    conn.close()
+    return serve(args.db, args.repo)
+
+
 # ---------------------------------------------------------------- 引数
 
 
@@ -405,6 +413,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--commit", help="テストを走らせたコミット")
     s.add_argument("--label", help="ブランチ名など、実行の見分けに使う名前")
     s.set_defaults(func=cmd_tests)
+
+    s = sub.add_parser("serve", help="閲覧専用の画面を出す（portreg exec 経由で起動する）")
+    s.add_argument("--repo", help=repo_help)
+    s.set_defaults(func=cmd_serve)
     return p
 
 
