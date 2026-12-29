@@ -131,6 +131,8 @@ class IssueAction:
 
 
 def _version_note(old: int, new: int) -> str:
+    if old == 0:
+        return f"対応付けた Issue を版 {new} で書き直した"
     return f"版 {old} → {new}" if old != new else f"中身だけ変わった（版 {new} のまま）"
 
 
@@ -150,6 +152,30 @@ def _save_link(conn, repo, r, issue: dict, state: str | None = None) -> None:
         (repo, r["id"], issue["number"], issue["html_url"], state or issue["state"],
          r["version"], r["content_hash"], _last_change_id(conn, r["id"]), _now()),
     )
+
+
+def link_existing_issues(conn: sqlite3.Connection, client) -> list[IssueAction]:
+    """GitHub を変えずに、`req:<ID>` ラベルの既存 Issue を要件に対応付けるだけ行う。
+
+    DB を作り直したときに使う。版は 0 にしておくので、次の同期で黙って書き直す（コメントはしない）。
+    """
+    ensure_schema(conn)
+    repo = client.repo
+    actions = []
+    linked = {r["req_id"] for r in conn.execute("SELECT req_id FROM issue_links WHERE repo = ?", (repo,))}
+    for r in conn.execute("SELECT * FROM requirements WHERE layer = '要件' ORDER BY id").fetchall():
+        if r["id"] in linked:
+            continue
+        found = client.issues_with_label(req_label(r["id"]))
+        if not found:
+            continue
+        issue = min(found, key=lambda i: i["number"])
+        with conn:
+            _save_link(conn, repo, {**dict(r), "version": 0, "content_hash": ""}, issue)
+            conn.execute("UPDATE issue_links SET synced_change_id = 0 WHERE repo = ? AND req_id = ?",
+                         (repo, r["id"]))
+        actions.append(IssueAction(r["id"], "取り込み", issue["number"], "対応付けだけ（GitHub は変えていない）"))
+    return actions
 
 
 def sync_issues(conn: sqlite3.Connection, client, dry_run: bool = False) -> list[IssueAction]:
@@ -288,6 +314,9 @@ def sync_pulls(conn: sqlite3.Connection, client) -> list[dict]:
                     list(row.values()),
                 )
                 rows.append(row)
+    from .suspects import refresh_baselines
+
+    refresh_baselines(conn)
     return rows
 
 

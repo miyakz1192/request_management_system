@@ -25,6 +25,27 @@
 
 <div class="card body">{{ r.body }}</div>
 
+{% if suspects %}
+<div class="note sus-box">
+  <strong>⚠ 要再確認 {{ suspects|length }} 件</strong> — 要件の中身が、下のつながりを作った（確認した）ときから変わっています。
+  テストが成功していても、確かめているのは古い中身かもしれません。
+  <table style="margin-top:8px; background:#fff">
+    <thead><tr><th>種類</th><th>参照</th><th>理由</th><th>基準の版 → 今</th></tr></thead>
+    <tbody>
+    {% for s in suspects %}
+      <tr><td>{{ s.kind_label }}</td><td class="id">{{ s.ref }}</td><td>{{ s.reasons|join('・') }}</td><td>版 {{ s.baseline_version }} → {{ s.current_version }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if suspects[0].diff %}
+  <table class="diff" style="margin-top:8px; background:#fff">
+    {% for d in suspects[0].diff %}<tr><th style="width:90px">{{ d.column }}</th><td><del>{{ d.before or '（空）' }}</del> → <ins>{{ d.after or '（空）' }}</ins></td></tr>{% endfor %}
+  </table>
+  {% endif %}
+  <div style="margin-top:8px">見直したら: <code>uv run python -m reqdb review {{ r.id }} --note "何を見直したか"</code>（種類ごとなら <code>--kind pr|test|code</code>）</div>
+</div>
+{% endif %}
+
 <div class="grid2">
 <div>
   <h2>項目</h2>
@@ -83,6 +104,20 @@
       </div>
     {% else %}<div style="padding:8px 12px" class="dim">この要件のテストはまだありません。</div>{% endfor %}
   </div>
+  {% endif %}
+
+  {% if code_refs %}
+  <h2>コード中の参照（<code>req: {{ r.id }}</code>）</h2>
+  <div class="card"><ul class="plain">
+    {% for c in code_refs %}<li><span class="dim">{{ c.label }}{% if c.commit_sha %} @{{ c.commit_sha[:7] }}{% endif %}</span><br><span class="id">{{ c.path }}:{{ c.line }}</span> <code>{{ c.text }}</code></li>{% endfor %}
+  </ul></div>
+  {% endif %}
+
+  {% if reviews %}
+  <h2>確認の記録</h2>
+  <div class="card"><ul class="plain">
+    {% for v in reviews %}<li><span class="dim">{{ v.reviewed_at }}</span> {{ v.kind }} <span class="id">{{ v.ref }}</span> 版 {{ v.from_version }} → {{ v.to_version }}{% if v.note %}<div>{{ v.note }}</div>{% endif %}</li>{% endfor %}
+  </ul></div>
   {% endif %}
 
   {% if children %}

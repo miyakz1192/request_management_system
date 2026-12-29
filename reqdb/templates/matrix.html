@@ -41,9 +41,9 @@
       <td class="s">{% if s %}{{ state(s.state) }}{% endif %}</td>
       <td class="s">{% if s %}<span class="badge origin">{{ ORIGIN_LABEL[s.origin] }}</span>{% endif %}</td>
       <td class="s">{% if s %}{{ issue_cell(row.issue) }}{% endif %}</td>
-      <td class="s">{% if s %}{{ pr_list(row.prs) }}{% endif %}</td>
-      <td class="s">{% if s %}{{ test_cell(row.test) }}{% endif %}</td>
-      <td>{% for g in row.gaps %}<span class="badge gap">{{ GAPS[g] }}</span> {% endfor %}</td>
+      <td class="s">{% if s %}{{ pr_list(row.prs) }}{% for p in row.prs if p.pr_number|string in row.suspect_prs %}{% if loop.first %} <span class="sus" title="要件の中身が、この PR が作られたときから変わった">⚠ 要再確認</span>{% endif %}{% endfor %}{% endif %}</td>
+      <td class="s">{% if s %}{{ test_cell(row.test) }}{% if row.suspect_test %} <span class="sus" title="テストが確かめているのは古い版の要件">⚠ 要再確認</span>{% endif %}{% endif %}</td>
+      <td>{% for g in row.gaps %}<span class="badge gap {{ 'gap-suspect' if g == 'suspect' }}">{{ GAPS[g] }}{% if g == 'suspect' and row.suspect_code %}（コード含む）{% endif %}</span> {% endfor %}</td>
     </tr>
     {% set ns.need = row.need.id if row.need else None %}{% set ns.req = row.req.id if row.req else None %}
   {% else %}

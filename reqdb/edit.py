@@ -101,6 +101,9 @@ def edit_requirement(conn: sqlite3.Connection, rid: str, **values) -> list[str]:
         return []
     content_changed = any(f in CONTENT_FIELDS for f in fields)
     if content_changed:
+        from .suspects import refresh_baselines  # 変更前の版を基準に残す
+
+        refresh_baselines(conn)
         after["version"] = before["version"] + 1
         # 承認済みの中身を変えたら、承認し直すまでレビュー中に戻す（IPA ハンドブック 6.8）。
         if before["state"] == APPROVED and "state" not in values:
