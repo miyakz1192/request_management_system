@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% from "_macros.html" import state, test_cell, pr_list, issue_cell %}
+{% block title %}{{ r.id }} {{ r.title }}{% endblock %}
+{% block main %}
+<div class="crumb">
+  <a href="/">トレースマトリクス</a>
+  {% for a in ancestors %} › {% if a.missing %}<span class="ng">{{ a.id }} {{ a.title }}</span>{% else %}<a href="/req/{{ a.id }}">{{ a.id }}</a> {{ a.title }}{% endif %}{% endfor %}
+</div>
+<h1><span class="id" style="font-size:18px">{{ r.id }}</span> {{ r.title }}</h1>
+<div class="chips">
+  {{ state(r.state) }}
+  <span class="badge st-下書き">{{ r.layer }}{% if r.kind != r.layer %} · {{ r.kind }}{% endif %}</span>
+  <span class="badge origin">正本: {{ origin_label }}</span>
+  <span class="badge st-下書き">版 {{ r.version }}</span>
+  {% if r.importance == '高' %}<span class="badge gap">重要度 高</span>{% endif %}
+  {% for g in gaps %}<span class="badge gap">{{ GAPS[g] }}</span>{% endfor %}
+</div>
+
+{% if r.origin == 'chatgpt' %}
+<div class="note ro">正本は ChatGPT にあります。この行は取り込み専用で、本システムでは編集も承認もしません。直すときは ChatGPT 側の正本を直し、次の書き出しを取り込んでください。</div>
+{% endif %}
+{% if r.missing_from_source %}
+<div class="note warn">最新の書き出しにこの ID がありません。廃止とみなしています。</div>
+{% endif %}
+
+<div class="card body">{{ r.body }}</div>
+
+<div class="grid2">
+<div>
+  <h2>項目</h2>
+  <div class="card"><dl class="kv">
+    {% for col, v in fields %}<dt>{{ col }}</dt><dd>{% if col == '状態' %}{{ state(v) }}{% elif col == '親ID' and v %}<a class="id" href="/req/{{ v }}">{{ v }}</a>{% else %}{{ v if v != '' else '-' }}{% endif %}</dd>{% endfor %}
+  </dl></div>
+
+  <h2>変更履歴</h2>
+  <div class="card">
+    <ul class="plain">
+    {% for h in history %}
+      <li>
+        <strong>{{ h.type }}</strong>
+        <span class="dim">{{ h.at }} · {% if h.import_id %}取り込み #{{ h.import_id }} {{ h.file_name }}{% else %}本システムで編集{% endif %}</span>
+        {% if h.content_changed and h.diffs %}<span class="badge gap">中身の変更</span>{% endif %}
+        {% if h.diffs %}
+        <table class="diff" style="margin-top:6px">
+          {% for d in h.diffs %}
+          <tr><th style="width:90px">{{ d.column }}</th><td><del>{{ d.before if d.before != '' else '（空）' }}</del> → <ins>{{ d.after if d.after != '' else '（空）' }}</ins></td></tr>
+          {% endfor %}
+        </table>
+        {% endif %}
+      </li>
+    {% else %}<li class="dim">履歴はありません。</li>{% endfor %}
+    </ul>
+  </div>
+
+  {% if warnings %}
+  <h2>取り込み時の警告</h2>
+  <div class="card"><ul class="plain">
+    {% for w in warnings %}<li>取り込み #{{ w.import_id }}: {{ w.message }}</li>{% endfor %}
+  </ul></div>
+  {% endif %}
+</div>
+
+<div>
+  {% if r.layer == '要件' %}
+  <h2>GitHub</h2>
+  <div class="card"><dl class="kv">
+    <dt>Issue</dt><dd>{{ issue_cell(issue) }}{% if issue %} <span class="dim">（同期した版 {{ issue.synced_version }}）</span>{% endif %}</dd>
+    <dt>PR</dt><dd>{{ pr_list(prs) }}</dd>
+  </dl></div>
+
+  <h2>テスト</h2>
+  <div class="card">
+    {% for t in test_runs %}
+      <div style="padding:8px 12px; border-bottom:1px solid var(--line)">
+        <span class="dim">実行 #{{ t.run.id }} · {{ t.run.label or t.run.file_name }}{% if t.run.commit_sha %} @{{ t.run.commit_sha[:7] }}{% endif %} · {{ t.run.imported_at }}</span>
+        {% if loop.first %}<span class="badge st-承認済み">最新</span>{% endif %}
+        <ul class="plain">
+          {% for c in t.cases %}
+          <li><span class="{{ 'ok' if c.outcome == '成功' else ('dim' if c.outcome == 'スキップ' else 'ng') }}">{{ c.outcome }}</span> <span class="id">{{ c.test_id }}</span>
+            {% if c.message %}<div class="dim">{{ c.message }}</div>{% endif %}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% else %}<div style="padding:8px 12px" class="dim">この要件のテストはまだありません。</div>{% endfor %}
+  </div>
+  {% endif %}
+
+  {% if children %}
+  <h2>下位（{{ children|length }}）</h2>
+  <div class="card"><ul class="plain">
+    {% for c in children %}<li>{{ state(c.state) }} <a class="id" href="/req/{{ c.id }}">{{ c.id }}</a> {{ c.title }}</li>{% endfor %}
+  </ul></div>
+  {% elif r.layer != '要件' %}
+  <h2>下位</h2>
+  <div class="card"><div style="padding:8px 12px" class="ng">下位の{{ '要求' if r.layer == '要望' else '要件' }}がありません。</div></div>
+  {% endif %}
+</div>
+</div>
+{% endblock %}

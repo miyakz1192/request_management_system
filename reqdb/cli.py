@@ -12,6 +12,8 @@
   uv run python -m reqdb issues --repo owner/name [--dry-run]
   uv run python -m reqdb prs --repo owner/name
   uv run python -m reqdb trace
+  uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ>
+  portreg exec request_management_system -- uv run python -m reqdb serve
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from .db import connect
 from .edit import ReadOnlyRecord, add_requirement, edit_requirement
 from .github_client import GitHubClient, GitHubError
 from .github_sync import sync_issues, sync_pulls, trace_rows
+from .test_results import TestImportRejected, import_junit, latest_test_status, status_text
 from .excel_import import ImportRejected, ImportResult, compare_imports, import_excel
 from .model import FIELD_MAP, ORIGIN_CHATGPT, ORIGIN_INTERNAL, ORIGIN_LABEL
 
@@ -276,23 +279,65 @@ def cmd_prs(conn, args) -> int:
 
 def cmd_trace(conn, args) -> int:
     rows = trace_rows(conn, args.repo or os.environ.get("REQDB_GITHUB_REPO"))
+    tests = latest_test_status(conn)
     table = []
-    gaps = {"承認済みなのに Issue がない": [], "Issue があるのに PR がない": []}
+    gaps = {"承認済みなのに Issue がない": [], "Issue があるのに PR がない": [],
+            "承認済みなのにテストがない": [], "テストが失敗している": [],
+            "廃止されたのにテストが残っている": []}
     for t in rows:
         r, issue, prs = t["req"], t["issue"], t["prs"]
         state = r["state"] + ("（消失）" if r["missing_from_source"] else "")
         pr_text = ", ".join(f"#{p['pr_number']}" + ("✓" if p["merged"] else "") for p in prs) or "-"
         table.append([t["need_id"] or "-", r["parent_id"] or "-", r["id"], state,
-                      f"#{issue['number']} {issue['state']}" if issue else "-", pr_text])
+                      f"#{issue['number']} {issue['state']}" if issue else "-", pr_text,
+                      status_text(tests.get(r["id"]))])
+        t_status = tests.get(r["id"])
+        if r["state"] == "承認済み" and not t_status:
+            gaps["承認済みなのにテストがない"].append(r["id"])
+        if t_status and t_status["failed"]:
+            gaps["テストが失敗している"].append(r["id"])
+        if r["state"] == "廃止" and t_status:
+            gaps["廃止されたのにテストが残っている"].append(r["id"])
         if r["state"] == "承認済み" and not issue:
             gaps["承認済みなのに Issue がない"].append(r["id"])
         if issue and issue["state"] == "open" and not prs:
             gaps["Issue があるのに PR がない"].append(r["id"])
-    print(_table(["要望", "要求", "要件", "状態", "Issue", "PR（✓=マージ済み）"], table))
+    print(_table(["要望", "要求", "要件", "状態", "Issue", "PR（✓=マージ済み）", "テスト（成功/数）"], table))
     for name, ids in gaps.items():
         if ids:
             print(f"\n{name}: {', '.join(ids)}")
     return 0
+
+
+def cmd_tests(conn, args) -> int:
+    try:
+        res = import_junit(conn, args.file, commit_sha=args.commit or "", label=args.label or "")
+    except TestImportRejected as e:
+        print(f"取り込みを中止した: {e}", file=sys.stderr)
+        return 2
+    total = len(res.cases)
+    failed = sum(c.outcome in ("失敗", "エラー") for c in res.cases)
+    print(f"テスト結果 #{res.run_id}: {res.file_name}  {total} 件（失敗 {failed}）"
+          f"  要件に紐づかないテスト {len(res.untagged)} 件")
+    by_req = res.by_requirement()
+    if by_req:
+        print()
+        print(_table(["要件", "成功/数", "テスト"],
+                     [[rid, f"{sum(c.outcome == '成功' for c in cs)}/{len(cs)}",
+                       ", ".join(f"{c.test_id.split('::')[-1]}({c.outcome})" for c in cs)]
+                      for rid, cs in by_req.items()]))
+    if res.warnings:
+        print("\n警告:")
+        for w in res.warnings:
+            print(f"  - {w}")
+    return 0
+
+
+def cmd_serve(conn, args) -> int:
+    from .web import serve  # Flask は画面を出すときだけ読み込む
+
+    conn.close()
+    return serve(args.db, args.repo)
 
 
 # ---------------------------------------------------------------- 引数
@@ -362,6 +407,16 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("trace", help="要望→要求→要件→Issue→PR のつながり")
     s.add_argument("--repo", help=repo_help)
     s.set_defaults(func=cmd_trace)
+
+    s = sub.add_parser("tests", help="テスト結果（JUnit XML）を取り込んで要件とつなぐ")
+    s.add_argument("file")
+    s.add_argument("--commit", help="テストを走らせたコミット")
+    s.add_argument("--label", help="ブランチ名など、実行の見分けに使う名前")
+    s.set_defaults(func=cmd_tests)
+
+    s = sub.add_parser("serve", help="閲覧専用の画面を出す（portreg exec 経由で起動する）")
+    s.add_argument("--repo", help=repo_help)
+    s.set_defaults(func=cmd_serve)
     return p
 
 

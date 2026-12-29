@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}要求管理{% endblock %} - reqdb</title>
+<style>
+  :root {
+    --ink: #1f2328; --sub: #59636e; --line: #d1d9e0; --bg: #f6f8fa; --card: #fff;
+    --blue: #0969da; --green: #1a7f37; --green-bg: #dafbe1; --amber: #9a6700; --amber-bg: #fff8c5;
+    --red: #cf222e; --red-bg: #ffebe9; --gray-bg: #eff2f5; --purple: #8250df; --purple-bg: #fbefff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.6 system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+         color: var(--ink); background: var(--bg); }
+  header { background: #24292f; color: #fff; padding: 10px 24px; display: flex; gap: 24px; align-items: center; }
+  header .brand { font-weight: 700; }
+  header nav a { color: #d1d9e0; margin-right: 16px; text-decoration: none; }
+  header nav a.on, header nav a:hover { color: #fff; }
+  header .meta { margin-left: auto; color: #9198a1; font-size: 12px; }
+  main { padding: 20px 24px 48px; max-width: 1500px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 28px 0 8px; }
+  .lead { color: var(--sub); margin: 0 0 16px; }
+  a { color: var(--blue); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { background: var(--gray-bg); font-weight: 600; font-size: 12px; color: var(--sub); white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  .id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: nowrap; }
+  .dim { color: #9198a1; }
+  .badge { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 12px; white-space: nowrap;
+           border: 1px solid transparent; }
+  .st-承認済み { background: var(--green-bg); color: var(--green); }
+  .st-レビュー中 { background: var(--amber-bg); color: var(--amber); }
+  .st-下書き { background: var(--gray-bg); color: var(--sub); }
+  .st-廃止 { background: var(--red-bg); color: var(--red); }
+  .origin { background: var(--purple-bg); color: var(--purple); }
+  .gap { background: var(--red-bg); color: var(--red); border-color: #ffcecb; }
+  .ok { color: var(--green); } .ng { color: var(--red); font-weight: 600; }
+  .retired td.s { color: #9198a1; } .retired .title { text-decoration: line-through; }
+  .gaprow td { background: #fffbfa; }
+  .tiles { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .tile { padding: 10px 16px; min-width: 120px; }
+  .tile .n { font-size: 22px; font-weight: 700; } .tile .l { color: var(--sub); font-size: 12px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; align-items: center; }
+  .chip { padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); background: #fff;
+          text-decoration: none; color: var(--ink); font-size: 12px; }
+  .chip.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .chip .c { color: var(--red); font-weight: 700; margin-left: 4px; } .chip.on .c { color: #ffb3ad; }
+  dl.kv { display: grid; grid-template-columns: 110px 1fr; margin: 0; }
+  dl.kv dt { color: var(--sub); padding: 6px 12px; border-bottom: 1px solid var(--line); }
+  dl.kv dd { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+  .body { font-size: 15px; padding: 14px 16px; margin: 12px 0; }
+  .crumb { color: var(--sub); margin-bottom: 8px; font-size: 13px; }
+  .note { padding: 10px 14px; border-radius: 6px; margin: 12px 0; font-size: 13px; }
+  .note.ro { background: var(--purple-bg); color: #5a32a3; }
+  .note.warn { background: var(--red-bg); color: #82071e; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; }
+  .diff del { background: var(--red-bg); text-decoration: none; padding: 0 2px; }
+  .diff ins { background: var(--green-bg); text-decoration: none; padding: 0 2px; }
+  ul.plain { list-style: none; padding: 0; margin: 0; }
+  ul.plain li { padding: 6px 12px; border-bottom: 1px solid var(--line); } ul.plain li:last-child { border: none; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">要求管理 reqdb</span>
+  <nav>
+    <a href="/" class="{{ 'on' if request.path == '/' }}">トレースマトリクス</a>
+    <a href="/imports" class="{{ 'on' if request.path == '/imports' }}">取り込み履歴</a>
+  </nav>
+  <span class="meta">閲覧専用 · {{ db_name }}{% if repo %} · {{ repo }}{% endif %}</span>
+</header>
+<main>{% block main %}{% endblock %}</main>
+</body>
+</html>

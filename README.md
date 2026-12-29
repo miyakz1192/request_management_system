@@ -16,8 +16,8 @@ ChatGPT が正本の行は取り込み専用で、本システムでは編集も
 | 0 | ダミーの正本 Excel（v1・v2）を作る | 済み（`samples/`） |
 | 1 | 要求管理DB（SQLite）と Excel 取り込み | 済み（`reqdb/`） |
 | 2 | 承認済みの要件を GitHub Issue にし、PR の `Closes #N` を読む | 済み（`reqdb issues` / `prs` / `trace`） |
-| 3 | テストの要件タグと JUnit XML の結果を取り込む | これから |
-| 4 | トレースマトリクスと要件詳細の画面（閲覧のみ） | これから |
+| 3 | テストの要件タグと JUnit XML の結果を取り込む | 済み（`reqdb tests`） |
+| 4 | トレースマトリクスと要件詳細の画面（閲覧のみ） | 済み（`reqdb serve`） |
 | 5 | 中身が変わった要件の下流を要再確認にする | これから |
 
 ## 使い方
@@ -44,7 +44,14 @@ export REQDB_GITHUB_REPO=miyakz1192/inquiry-triage-poc
 uv run python -m reqdb issues --dry-run      # 何をするかだけ見る
 uv run python -m reqdb issues                # 承認済みの要件を Issue にする・直す・閉じる
 uv run python -m reqdb prs                   # PR の Closes #N を読んで要件とつなぐ
-uv run python -m reqdb trace                 # 要望→要求→要件→Issue→PR の一覧と抜け
+uv run python -m reqdb trace                 # 要望→要求→要件→Issue→PR→テスト の一覧と抜け
+
+# テスト結果（JUnit XML）を取り込む
+uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ名>
+
+# 閲覧専用の画面。ポートは portreg が決める（番号はコードにも README にも書かない）
+portreg exec request_management_system -- uv run python -m reqdb serve
+portreg show request_management_system       # 割り当てたポートの確認
 
 uv run pytest                                # テスト（GitHub は偽物を使う）
 ```
@@ -73,3 +80,38 @@ DB は `data/requirements.db` にできる。場所は `--db` か環境変数 `R
 - DB を作り直しても、`req:<ID>` ラベルの Issue があれば引き継ぎ、二重に作らない。
 - PR はタイトルと本文の `Closes #N`（`Fixes` / `Resolves` なども）を読み、PR → Issue → 要件 をたどる。
 - PoC では GitHub App や Webhook を使わず、コマンドを実行したときに読みに行く。
+
+## テストとのつなぎ方
+
+テストと要件は、JUnit XML を通してつなぐ。JUnit XML はほとんどの言語のテストで出せるので、
+テストの書き方には縛られない。つなぎ方は次の2つで、どちらか一方でも両方でもよい。
+
+1. **testcase の property `req` に要件 ID を入れる**（カンマ区切りで複数可）。
+   pytest なら、`conftest.py` で `@pytest.mark.req("S-002")` を property に変える
+   （題材リポジトリの `conftest.py` を参照。`junit_family = "xunit1"` が要る）。
+2. **テストの名前に要件 ID を入れる**（`S-006` や `S_006`）。要求管理DB にある ID だけを拾う。
+
+```python
+@pytest.mark.req("S-002", "S-016")
+def test_どれにも当たらなければその他():
+    assert classify("こんにちは") == "その他"
+```
+
+- 取り込み1回を1つの実行として、コミットとラベル（ブランチ名など）と一緒に残す。
+- 要件ごとに、その要件のテストを含む一番新しい実行の結果を見る。ブランチごとに取り込んでもよい。
+- DB にない ID、要件でない ID（要望・要求）、廃止された要件・未承認の要件を指すテストは警告する。
+- `trace` に、テストのない承認済み要件、失敗しているテスト、廃止されたのに残っているテストを出す。
+
+## 画面（閲覧のみ）
+
+| 画面 | URL | 中身 |
+|---|---|---|
+| トレースマトリクス | `/` | 要望→要求→要件→Issue→PR→テスト を1行ずつ。抜けを赤い印で出し、種類ごとに絞り込める |
+| 要件詳細 | `/req/<ID>` | 本文・項目、上位（要望・要求）と下位、Issue・PR・テストの実行ごとの結果、変更履歴（前後の差分）、取り込み時の警告 |
+| 取り込み履歴 | `/imports` | 取り込んだ書き出しの一覧 |
+
+マトリクスで出す抜け: 有効な要件がない要求 / Issue がない / PR がない / テストがない / テスト失敗 /
+廃止なのにテストが残る / 正本から消えた。
+
+画面は DB を読み取り専用（SQLite の `mode=ro`）で開き、編集の操作は持たない。
+起動には環境変数 `PORT` と `BIND` が要り、どちらも `portreg exec` が入れる。
