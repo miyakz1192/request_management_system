@@ -9,7 +9,9 @@ import pytest
 from reqdb.db import connect
 from reqdb.edit import add_requirement, edit_requirement
 from reqdb.excel_import import import_excel
-from reqdb.github_sync import closing_issue_numbers, sync_issues, sync_pulls, trace_rows
+from reqdb.github_sync import (closing_issue_numbers, link_existing_issues, sync_issues, sync_pulls,
+                               trace_rows)
+from reqdb.views import ensure_schemas, matrix
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples"
 V1 = SAMPLES / "chatgpt_export_v1.xlsx"
@@ -47,7 +49,8 @@ class FakeGitHub:
         return dict(self.issues[n])
 
     def update_issue(self, number, **fields):
-        fields.pop("state_reason", None)
+        if fields.get("state") == "open":
+            fields["state_reason"] = "reopened"
         self.issues[number].update(fields)
         return dict(self.issues[number])
 
@@ -72,6 +75,10 @@ class FakeGitHub:
 
     def pulls(self):
         return list(self.prs)
+
+    def close_by_merge(self, number):
+        """PR のマージで GitHub が Issue を閉じたときと同じ状態にする（reqdb を通さない）。"""
+        self.issues[number].update(state="closed", state_reason="completed")
 
     def issue_of(self, req_id):
         return next(i for i in self.issues.values() if f"req:{req_id}" in i["labels"])
@@ -186,3 +193,103 @@ def test_PR_から要件をたどれる(conn):
     # PR を読み直すと前回の結果は置き換わる。
     gh.prs = gh.prs[:1]
     assert len(sync_pulls(conn, gh)) == 1
+
+
+# ---------------------------------------------------------------- 閉じた Issue の扱い
+
+
+def _closed_after_merge(conn, gh, req_id="S-002"):
+    """v1 を同期し、要件の Issue を PR のマージで閉じる。"""
+    import_excel(conn, V1)
+    sync_issues(conn, gh)
+    number = gh.issue_of(req_id)["number"]
+    gh.add_pr("実装", f"Closes #{number}", merged=True)
+    gh.close_by_merge(number)
+    return number
+
+
+def test_要件が変わっていなければ_マージで閉じた_Issue_を開き直さない(conn):
+    gh = FakeGitHub()
+    number = _closed_after_merge(conn, gh)
+    assert sync_issues(conn, gh) == []
+    assert gh.issues[number]["state"] == "closed"
+    # DB にも閉じた状態が写る。
+    row = conn.execute("SELECT state, state_reason FROM issue_links WHERE req_id = 'S-002'").fetchone()
+    assert tuple(row) == ("closed", "completed")
+
+
+def test_閉じたあとに要件が変わったら開き直して前後をコメントする(conn):
+    gh = FakeGitHub()
+    number = _closed_after_merge(conn, gh, "S-006")
+    import_excel(conn, V2)
+    actions = {a.req_id: a for a in sync_issues(conn, gh)}
+    assert actions["S-006"].action == "開き直す"
+    assert "閉じたあとに要件が変わった" in actions["S-006"].note
+    assert gh.issues[number]["state"] == "open"
+    assert "受付から3年を過ぎたら" in gh.comments[number][-1]
+
+
+def test_廃止が取り消されたら開き直す(conn, tmp_path):
+    gh = FakeGitHub()
+    import_excel(conn, V1)
+    add_requirement(conn, id="FR-0001", kind="機能要件", title="要約する",
+                    body="本文の要約を作ること。", parent_id="R-001", state="承認済み")
+    sync_issues(conn, gh)
+    number = gh.issue_of("FR-0001")["number"]
+    edit_requirement(conn, "FR-0001", state="廃止")
+    assert _actions(sync_issues(conn, gh)) == {"FR-0001": "閉じる"}
+    edit_requirement(conn, "FR-0001", state="承認済み")
+    actions = {a.req_id: a for a in sync_issues(conn, gh)}
+    assert actions["FR-0001"].action == "開き直す" and "廃止の取り消し" in actions["FR-0001"].note
+    assert gh.issues[number]["state"] == "open" and "要件廃止" not in gh.issues[number]["labels"]
+
+
+def test_DB_を作り直しても版が同じなら閉じた_Issue_に触らない(conn, tmp_path):
+    gh = FakeGitHub()
+    number = _closed_after_merge(conn, gh)
+    for adopt in ("同期で引き継ぐ", "link-only で引き継ぐ"):
+        other = connect(tmp_path / f"{adopt}.db")
+        import_excel(other, V1)
+        if adopt == "link-only で引き継ぐ":
+            link_existing_issues(other, gh)
+        actions = sync_issues(other, gh)
+        assert all(a.action == "取り込み" for a in actions)
+        assert gh.issues[number]["state"] == "closed" and number not in gh.comments
+        assert sync_issues(other, gh) == []
+        other.close()
+
+
+def test_DB_を作り直したあと版が上がっていたら書き直して版をコメントする(conn, tmp_path):
+    gh = FakeGitHub()
+    number = _closed_after_merge(conn, gh, "S-006")
+    other = connect(tmp_path / "other.db")
+    import_excel(other, V1)
+    import_excel(other, V2)
+    link_existing_issues(other, gh)
+    actions = {a.req_id: a.action for a in sync_issues(other, gh)}
+    assert actions["S-006"] == "開き直す"
+    assert gh.issues[number]["state"] == "open"
+    assert "版 1 から版 2" in gh.comments[number][-1]
+    other.close()
+
+
+def test_実装せずに閉じた_Issue_は抜けとして出す(conn):
+    gh = FakeGitHub()
+    import_excel(conn, V1)
+    sync_issues(conn, gh)
+    s003 = gh.issue_of("S-003")["number"]
+    gh.issues[s003].update(state="closed", state_reason="not_planned")  # 手で閉じた
+    s002 = _closed_after_merge_existing(gh, "S-002")
+    assert sync_issues(conn, gh) == []  # どちらも開き直さない
+    sync_pulls(conn, gh)
+    ensure_schemas(conn)
+    rows = {row["sys"]["id"]: row["gaps"] for row in matrix(conn, gh.repo)["rows"] if row.get("sys")}
+    assert "closed-no-pr" in rows["S-003"]
+    assert "closed-no-pr" not in rows["S-002"] and gh.issues[s002]["state"] == "closed"
+
+
+def _closed_after_merge_existing(gh, req_id):
+    number = gh.issue_of(req_id)["number"]
+    gh.add_pr("実装", f"Closes #{number}", merged=True)
+    gh.close_by_merge(number)
+    return number
