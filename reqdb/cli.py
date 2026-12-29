@@ -13,6 +13,9 @@
   uv run python -m reqdb prs --repo owner/name
   uv run python -m reqdb trace
   uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ>
+  uv run python -m reqdb code-scan <dir> --label <ブランチ> --commit <SHA>
+  uv run python -m reqdb suspects
+  uv run python -m reqdb review S-006 [--kind pr|test|code] [--ref <参照>] --note "..."
   portreg exec request_management_system -- uv run python -m reqdb serve
 """
 
@@ -27,7 +30,8 @@ import unicodedata
 from .db import connect
 from .edit import ReadOnlyRecord, add_requirement, edit_requirement
 from .github_client import GitHubClient, GitHubError
-from .github_sync import sync_issues, sync_pulls, trace_rows
+from .github_sync import link_existing_issues, sync_issues, sync_pulls, trace_rows
+from .suspects import find_suspects, review, scan_code, suspects_by_req
 from .test_results import TestImportRejected, import_junit, latest_test_status, status_text
 from .excel_import import ImportRejected, ImportResult, compare_imports, import_excel
 from .model import FIELD_MAP, ORIGIN_CHATGPT, ORIGIN_INTERNAL, ORIGIN_LABEL
@@ -96,6 +100,14 @@ def cmd_import(conn, args) -> int:
             print(f"  - {err}", file=sys.stderr)
         return 2
     print_import_result(res)
+    if not res.dry_run:
+        changed = {c.req_id for c in res.changes}
+        sus = [s for s in find_suspects(conn) if s["req_id"] in changed]
+        if sus:
+            print(f"\n要再確認になったつながり（{len(sus)} 件）:")
+            for s in sus:
+                print(f"  - {s['req_id']} → {s['kind_label']} {s['ref']}"
+                      f"（{'・'.join(s['reasons'])}、版 {s['baseline_version']} → {s['current_version']}）")
     return 0
 
 
@@ -247,7 +259,10 @@ def _client(args) -> GitHubClient:
 def cmd_issues(conn, args) -> int:
     try:
         client = _client(args)
-        actions = sync_issues(conn, client, dry_run=args.dry_run)
+        if args.link_only:
+            actions = link_existing_issues(conn, client)
+        else:
+            actions = sync_issues(conn, client, dry_run=args.dry_run)
     except GitHubError as e:
         print(f"GitHub との同期に失敗した: {e}", file=sys.stderr)
         return 4
@@ -280,10 +295,11 @@ def cmd_prs(conn, args) -> int:
 def cmd_trace(conn, args) -> int:
     rows = trace_rows(conn, args.repo or os.environ.get("REQDB_GITHUB_REPO"))
     tests = latest_test_status(conn)
+    sus = suspects_by_req(conn)
     table = []
     gaps = {"承認済みなのに Issue がない": [], "Issue があるのに PR がない": [],
             "承認済みなのにテストがない": [], "テストが失敗している": [],
-            "廃止されたのにテストが残っている": []}
+            "廃止されたのにテストが残っている": [], "要再確認": []}
     for t in rows:
         r, issue, prs = t["req"], t["issue"], t["prs"]
         state = r["state"] + ("（消失）" if r["missing_from_source"] else "")
@@ -298,6 +314,9 @@ def cmd_trace(conn, args) -> int:
             gaps["テストが失敗している"].append(r["id"])
         if r["state"] == "廃止" and t_status:
             gaps["廃止されたのにテストが残っている"].append(r["id"])
+        if r["id"] in sus:
+            gaps["要再確認"].append(f"{r['id']}（" + ", ".join(
+                f"{s['kind_label']} {s['ref']}" for s in sus[r["id"]]) + "）")
         if r["state"] == "承認済み" and not issue:
             gaps["承認済みなのに Issue がない"].append(r["id"])
         if issue and issue["state"] == "open" and not prs:
@@ -330,6 +349,50 @@ def cmd_tests(conn, args) -> int:
         print("\n警告:")
         for w in res.warnings:
             print(f"  - {w}")
+    return 0
+
+
+def cmd_code_scan(conn, args) -> int:
+    try:
+        found = scan_code(conn, args.dir, label=args.label, commit_sha=args.commit or "")
+    except FileNotFoundError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"コード中の要件 ID: {len(found)} 件（{args.label}）")
+    if found:
+        print(_table(["要件", "場所", "行"], [[f["req_id"], f"{f['path']}:{f['line']}", f["text"]] for f in found]))
+    return 0
+
+
+def cmd_suspects(conn, args) -> int:
+    sus = find_suspects(conn)
+    if not sus:
+        print("要再確認のつながりはない")
+        return 0
+    print(_table(["要件", "種類", "参照", "理由", "基準の版→今"],
+                 [[s["req_id"], s["kind_label"], s["ref"], "・".join(s["reasons"]),
+                   f"{s['baseline_version']} → {s['current_version']}"] for s in sus]))
+    for rid in dict.fromkeys(s["req_id"] for s in sus):
+        diff = next(s["diff"] for s in sus if s["req_id"] == rid)
+        if diff:
+            print(f"\n{rid} の変わった中身:")
+            for d in diff:
+                print(f"  {d['column']}: {d['before'] or '-'} → {d['after'] or '-'}")
+    print("\n見直したら: uv run python -m reqdb review <要件> [--kind pr|test|code] [--ref <参照>] --note \"...\"")
+    return 0
+
+
+def cmd_review(conn, args) -> int:
+    try:
+        done = review(conn, args.id, kind=args.kind, ref=args.ref, note=args.note or "")
+    except KeyError as e:
+        print(e.args[0], file=sys.stderr)
+        return 1
+    if not done:
+        print(f"{args.id}: 確認済みにする要再確認のつながりはない")
+        return 1
+    for s in done:
+        print(f"確認済み: {s['req_id']} → {s['kind_label']} {s['ref']}（基準を版 {s['current_version']} に進めた）")
     return 0
 
 
@@ -398,6 +461,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("issues", help="承認済みの要件を GitHub Issue に同期する")
     s.add_argument("--repo", help=repo_help)
     s.add_argument("--dry-run", action="store_true", help="何をするかだけ見る")
+    s.add_argument("--link-only", action="store_true",
+                   help="GitHub を変えずに、既存の Issue を対応付けるだけ（DB を作り直したとき）")
     s.set_defaults(func=cmd_issues)
 
     s = sub.add_parser("prs", help="PR の Closes #N を読んで要件とつなぐ")
@@ -413,6 +478,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--commit", help="テストを走らせたコミット")
     s.add_argument("--label", help="ブランチ名など、実行の見分けに使う名前")
     s.set_defaults(func=cmd_tests)
+
+    s = sub.add_parser("code-scan", help="コード中の `req: <ID>` コメントを探して記録する")
+    s.add_argument("dir")
+    s.add_argument("--label", required=True, help="ブランチ名など。同じラベルの前回分は置き換える")
+    s.add_argument("--commit")
+    s.set_defaults(func=cmd_code_scan)
+
+    s = sub.add_parser("suspects", help="要再確認のつながりを出す")
+    s.set_defaults(func=cmd_suspects)
+
+    s = sub.add_parser("review", help="要再確認のつながりを見直して確認済みにする")
+    s.add_argument("id")
+    s.add_argument("--kind", choices=["pr", "test", "code"])
+    s.add_argument("--ref", help="参照（例 inquiry-triage-poc#15、テスト ID、ラベル:パス）。末尾一致でよい")
+    s.add_argument("--note", help="何を見直したか")
+    s.set_defaults(func=cmd_review)
 
     s = sub.add_parser("serve", help="閲覧専用の画面を出す（portreg exec 経由で起動する）")
     s.add_argument("--repo", help=repo_help)
