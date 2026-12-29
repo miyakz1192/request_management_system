@@ -298,6 +298,7 @@ def cmd_trace(conn, args) -> int:
     sus = suspects_by_req(conn)
     table = []
     gaps = {"承認済みなのに Issue がない": [], "Issue があるのに PR がない": [],
+            "Issue が閉じているのにマージ済みの PR がない": [],
             "承認済みなのにテストがない": [], "テストが失敗している": [],
             "廃止されたのにテストが残っている": [], "要再確認": []}
     for t in rows:
@@ -321,6 +322,9 @@ def cmd_trace(conn, args) -> int:
             gaps["承認済みなのに Issue がない"].append(r["id"])
         if issue and issue["state"] == "open" and not prs:
             gaps["Issue があるのに PR がない"].append(r["id"])
+        if (r["state"] == "承認済み" and not r["missing_from_source"] and issue
+                and issue["state"] != "open" and not any(p["merged"] for p in prs)):
+            gaps["Issue が閉じているのにマージ済みの PR がない"].append(r["id"])
     print(_table(["要望", "要求", "要件", "状態", "Issue", "PR（✓=マージ済み）", "テスト（成功/数）"], table))
     for name, ids in gaps.items():
         if ids:

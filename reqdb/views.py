@@ -18,6 +18,7 @@ GAPS = {
     "no-sys": "有効な要件がない要求",
     "no-issue": "Issue がない",
     "no-pr": "PR がない",
+    "closed-no-pr": "Issue が閉じているのにマージ済みの PR がない",
     "no-test": "テストがない",
     "test-fail": "テスト失敗",
     "retired-test": "廃止なのにテストが残る",
@@ -52,6 +53,9 @@ def _sys_gaps(r, issue, prs, test) -> list[str]:
         gaps.append("no-issue")
     if approved and issue and issue["state"] == "open" and not prs:
         gaps.append("no-pr")
+    # 誤って閉じた、やらないと判断して閉じた、などに気づくため。閉じた Issue は開き直さないので、ここで知らせる。
+    if approved and issue and issue["state"] != "open" and not any(p["merged"] for p in prs):
+        gaps.append("closed-no-pr")
     if approved and not test:
         gaps.append("no-test")
     if test and test["failed"]:
