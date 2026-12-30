@@ -217,3 +217,13 @@ def rollup(children: dict[str, list[dict]], leaf_done: dict[str, bool], rid: str
             "leaves_done": sum(s["leaves_done"] for s in sub),
             "done_children": sum(s["done"] for s in sub),
             "total_children": len(sub)}
+
+
+def labels_of_repo(label: str, repo: str, is_default: bool) -> bool:
+    """code-scan のラベルがそのリポジトリのものか。`--repo` 付きは「名前:ブランチ」、なしは既定のリポジトリとみなす。
+
+    git のブランチ名には `:` を使えないので、`:` の有無で見分けられる。
+    """
+    if ":" in label:
+        return label.split(":", 1)[0] == repo.split("/")[-1]
+    return is_default

@@ -22,6 +22,7 @@ ChatGPT が正本の行は取り込み専用で、本システムでは編集も
 | 5 | 中身が変わった要件の下流を要再確認にする | 済み（`reqdb suspects` / `review` / `code-scan`） |
 | 6 | テストを書いていない／書いたが未実行 を区別する。複数リポジトリと子要件 | 済み（`reqdb code-scan` がテストも読む、`reqdb repo` / `assign`） |
 | 7 | PR の trace チェック（要件への紐付けを判定し、PR にコメントと結果の印を返す） | 済み（`reqdb check-prs`） |
+| 8 | コードの読み取りと CI のテスト結果の取り込みを自動にする | 済み（`reqdb collect`、`samples/ci/reqdb-tests.yml`） |
 
 ## 使い方
 
@@ -113,12 +114,12 @@ DB は `data/requirements.db` にできる。場所は `--db` か環境変数 `R
 | ユニット | すること |
 |---|---|
 | `reqdb-web.service` | 閲覧画面を常に動かす。VM を再起動しても立ち上がる |
-| `reqdb-sync.timer` → `reqdb-sync.service` | 5 分おきに `issues` → `prs` → `check-prs` を順に行う（`deploy/reqdb-sync.sh`） |
+| `reqdb-sync.timer` → `reqdb-sync.service` | 5 分おきに `issues` → `prs` → `collect` → `check-prs` を順に行う（`deploy/reqdb-sync.sh`） |
 
 - ポートは portreg が置く drop-in（`reqdb-web.service.d/override.conf`）の env ファイルが決める。ユニットには書かない。
 - 定期同期は GitHub に書く（Issue の作成・書き直し・クローズ、PR のコメントと commit status）。
   書かせたくなければ `deploy/reqdb-sync.sh` から `issues` と `check-prs` の行を消す。
-- テスト結果（JUnit XML）と `code-scan` は CI とつながっていないので、今も手で取り込む。
+- コードの読み取りとテスト結果の取り込みは `collect` が行う（下の「コードとテスト結果の自動取り込み」）。
 - ユニットは作業ディレクトリのコードを動かす。ブランチを切り替えると、動くコードも変わる。
   コードを変えたら `systemctl --user restart reqdb-web`。
 
@@ -128,6 +129,31 @@ journalctl --user -u reqdb-sync -n 50          # 同期と trace チェックの
 systemctl --user start reqdb-sync.service      # 今すぐ同期する
 systemctl --user disable --now reqdb-sync.timer # 定期同期を止める
 ```
+
+## コードとテスト結果の自動取り込み（段階8）
+
+`reqdb collect` が、登録済みのリポジトリごとに次を行う（5 分おきの同期に入っている）。
+
+1. **コードの読み取り**: main（既定のブランチ）と open の PR の先頭コミットを、`data/repos/` の bare リポジトリに
+   取ってきて、`code-scan` と同じ読み取り（`req:` コメントとテストの要件 ID）を行う。前回と同じコミットなら読まない。
+   閉じた PR のブランチの記録は消す。ラベルは既定のリポジトリならブランチ名、それ以外は「リポジトリ名:ブランチ名」。
+2. **テスト結果の取り込み**: GitHub Actions が残した成果物 `reqdb-junit`（JUnit XML）を、main と open の PR の
+   先頭コミットごとに一番新しい実行から取り、`tests` と同じ取り込みを行う。取り込んだ成果物は二度取り込まない。
+
+テストは GitHub Actions で走らせる（このホストで PR のコードを実行しない）。管理対象のリポジトリに
+`samples/ci/reqdb-tests.yml` を `.github/workflows/` として置く。PR と main への push で pytest を走らせ、
+JUnit XML を成果物として残す。
+
+GitHub のトークンに要る権限（fine-grained の場合、管理対象のリポジトリごと）:
+
+| 権限 | 用途 |
+|---|---|
+| Contents: Read | コードを取ってくる |
+| Issues: Read and write | 要件の Issue |
+| Pull requests: Read and write | PR を読む、trace チェックのコメント |
+| Commit statuses: Read and write | trace チェックの結果の印 |
+| Actions: Read | テスト結果の成果物を取る |
+| Workflows: Read and write | `reqdb-tests.yml` を置くときだけ（利用者が自分で置くなら要らない） |
 
 ## PR の trace チェック（段階7）
 

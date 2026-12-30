@@ -140,3 +140,46 @@ class GitHubClient:
         """
         self._request("POST", f"/repos/{self.repo}/statuses/{sha}",
                       {"state": state, "description": description[:140], "context": context})
+
+    # ------------------------------------------------------------ CI（GitHub Actions）の結果
+
+    def repo_info(self) -> dict:
+        data, _ = self._request("GET", f"/repos/{self.repo}")
+        return data
+
+    def workflow_runs(self, head_sha: str) -> list[dict]:
+        data, _ = self._request("GET", f"/repos/{self.repo}/actions/runs",
+                                params={"head_sha": head_sha, "per_page": 20})
+        return data.get("workflow_runs", [])
+
+    def run_artifacts(self, run_id: int) -> list[dict]:
+        data, _ = self._request("GET", f"/repos/{self.repo}/actions/runs/{run_id}/artifacts")
+        return data.get("artifacts", [])
+
+    def download_artifact(self, artifact_id: int) -> bytes:
+        """成果物の zip を取る。GitHub は署名付きの URL へリダイレクトするので、その先にはトークンを送らない。"""
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+        req = urllib.request.Request(
+            f"{self.api}/repos/{self.repo}/actions/artifacts/{artifact_id}/zip",
+            headers={"Authorization": f"Bearer {self._token}", "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "reqdb-poc"})
+        opener = urllib.request.build_opener(_NoRedirect)
+        try:
+            with opener.open(req, timeout=60) as res:
+                return res.read()
+        except urllib.error.HTTPError as e:
+            if e.code not in (301, 302, 303, 307, 308):
+                detail = e.read().decode(errors="replace")[:300]
+                raise GitHubError(f"GET artifacts/{artifact_id}/zip: {e.code} {detail}") from e
+            location = e.headers["Location"]
+        plain = urllib.request.Request(location, headers={"User-Agent": "reqdb-poc"})
+        with urllib.request.urlopen(plain, timeout=120) as res:
+            return res.read()
+
+    def token(self) -> str:
+        """git で取ってくるときに使う。"""
+        return self._token
