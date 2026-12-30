@@ -5,17 +5,20 @@ from __future__ import annotations
 import json
 import sqlite3
 
+from .github_sync import current_issues
 from .github_sync import ensure_schema as ensure_github_schema
 from .model import APPROVED, CONTENT_FIELDS, COLUMN_OF, FIELD_MAP, ORIGIN_LABEL, RETIRED
 from .test_results import ensure_schema as ensure_test_schema
 from .test_results import latest_test_status
 from .suspects import ensure_schema as ensure_suspect_schema
 from .suspects import review_log, suspects_by_req, test_refs_by_req
+from .repos import leaf_unfinished, placement, rollup, sys_children
 
 # 抜けの種類。画面の絞り込みと凡例に使う。
 GAPS = {
     "suspect": "要再確認",
     "no-sys": "有効な要件がない要求",
+    "no-repo": "リポジトリが決まっていない",
     "no-issue": "Issue がない",
     "no-pr": "PR がない",
     "closed-no-pr": "Issue が閉じているのにマージ済みの PR がない",
@@ -33,11 +36,6 @@ def ensure_schemas(conn: sqlite3.Connection) -> None:
     ensure_suspect_schema(conn)
 
 
-def _issue_links(conn, repo):
-    q = "SELECT * FROM issue_links" + (" WHERE repo = ?" if repo else "")
-    return {r["req_id"]: dict(r) for r in conn.execute(q, (repo,) if repo else ())}
-
-
 def _prs_by_issue(conn):
     out: dict[tuple[str, int], list[dict]] = {}
     for r in conn.execute("SELECT * FROM pr_links ORDER BY pr_number"):
@@ -45,13 +43,21 @@ def _prs_by_issue(conn):
     return out
 
 
-def _sys_gaps(r, issue, prs, test, written=()) -> list[str]:
-    """written はコードに書かれたテスト（test_refs）。結果がなくても、書いてあれば「未実行」にする。"""
+def _sys_gaps(r, issue, prs, test, written=(), place=None) -> list[str]:
+    """written はコードに書かれたテスト（test_refs）。結果がなくても、書いてあれば「未実行」にする。
+
+    place は repos.placement() の1件。親要件は Issue・PR・テストを持たないので、それらの抜けは出さない
+    （完了は子要件から決まる）。
+    """
     gaps = []
     approved = r["state"] == APPROVED and not r["missing_from_source"]
     if r["missing_from_source"]:
         gaps.append("missing")
-    if approved and not issue:
+    if place and place["parent"]:
+        return gaps
+    if approved and place is not None and not place["repo"] and not issue:
+        gaps.append("no-repo")
+    if approved and not issue and "no-repo" not in gaps:
         gaps.append("no-issue")
     if approved and issue and issue["state"] == "open" and not prs:
         gaps.append("no-pr")
@@ -67,74 +73,106 @@ def _sys_gaps(r, issue, prs, test, written=()) -> list[str]:
     return gaps
 
 
-def matrix(conn: sqlite3.Connection, repo: str | None = None) -> dict:
-    """要望 → 要求 → 要件 → Issue → PR → テスト を1行ずつ並べる。
+def _progress(conn) -> dict:
+    """要件ごとの、担当リポジトリ・Issue・PR・テスト・要再確認と、完了の判定。matrix と detail で共用する。"""
+    place = placement(conn)
+    issues = current_issues(conn, place)
+    prs = _prs_by_issue(conn)
+    tests = latest_test_status(conn)
+    sus = suspects_by_req(conn)
+    children = sys_children(conn)
+    reqs = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM requirements WHERE layer = '要件'")}
+    out: dict[str, dict] = {}
+    for rid, r in reqs.items():
+        issue = issues.get(rid)
+        pr_list = prs.get((issue["repo"], issue["number"]), []) if issue else []
+        p = place[rid]
+        out[rid] = {"place": p, "issue": issue, "prs": pr_list, "test": tests.get(rid),
+                    "suspects": sus.get(rid, []),
+                    "unfinished": None if p["parent"] else leaf_unfinished(
+                        r, issue, pr_list, tests.get(rid), sus.get(rid, []))}
+    leaf_done = {rid: x["unfinished"] == [] for rid, x in out.items()}
+    for rid, x in out.items():
+        x["rollup"] = rollup(children, leaf_done, rid) if x["place"]["parent"] else None
+        x["done"] = x["rollup"]["done"] if x["rollup"] else leaf_done[rid]
+    return out
+
+
+def matrix(conn: sqlite3.Connection) -> dict:
+    """要望 → 要求 → 要件（→ 子要件）→ リポジトリ → Issue → PR → テスト を1行ずつ並べる。
 
     要件のない要求、要求のない要望も1行として出し、抜けとして目立たせる。
+    子要件は親要件のすぐ下に、depth を1つずつ深くして並べる。
     """
     reqs = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM requirements ORDER BY id")}
     children: dict[str, list[dict]] = {}
     for r in reqs.values():
         children.setdefault(r["parent_id"], []).append(r)
-    issues = _issue_links(conn, repo)
-    prs = _prs_by_issue(conn)
-    tests = latest_test_status(conn)
+    prog = _progress(conn)
     written = test_refs_by_req(conn)
-    sus = suspects_by_req(conn)
 
     rows: list[dict] = []
     placed: set[str] = set()
 
-    def sys_row(need, req, s):
-        issue = issues.get(s["id"])
-        pr_list = prs.get((issue["repo"], issue["number"]), []) if issue else []
-        test = tests.get(s["id"])
+    def sys_rows(need, req, s, depth=0):
+        if s["id"] in placed:  # 親子の輪
+            return
         placed.add(s["id"])
-        row_sus = sus.get(s["id"], [])
+        x = prog[s["id"]]
+        issue, pr_list, test, row_sus = x["issue"], x["prs"], x["test"], x["suspects"]
         w = written.get(s["id"], [])
-        gaps = (["suspect"] if row_sus else []) + _sys_gaps(s, issue, pr_list, test, w)
-        return {"need": need, "req": req, "sys": s, "issue": issue, "prs": pr_list,
-                "test": test, "gaps": gaps, "written_tests": len({x["test_name"] for x in w}),
-                "suspect_prs": {x["ref"].rsplit("#", 1)[-1] for x in row_sus if x["kind"] == "pr"},
-                "suspect_test": any(x["kind"] == "test" for x in row_sus),
-                "suspect_code": any(x["kind"] == "code" for x in row_sus)}
+        gaps = (["suspect"] if row_sus else []) + _sys_gaps(s, issue, pr_list, test, w, x["place"])
+        rows.append({"need": need, "req": req, "sys": s, "depth": depth, "issue": issue, "prs": pr_list,
+                     "test": test, "gaps": gaps, "written_tests": len({t["test_name"] for t in w}),
+                     "repo": x["place"]["repo"], "assigned": x["place"]["assigned"],
+                     "parent": x["place"]["parent"], "rollup": x["rollup"], "done": x["done"],
+                     "unfinished": x["unfinished"],
+                     "suspect_prs": {t["ref"].rsplit("#", 1)[-1] for t in row_sus if t["kind"] == "pr"},
+                     "suspect_test": any(t["kind"] == "test" for t in row_sus),
+                     "suspect_code": any(t["kind"] == "code" for t in row_sus)})
+        for c in children.get(s["id"], []):
+            if c["layer"] == "要件":
+                sys_rows(need, req, c, depth + 1)
+
+    def empty_row(need, req, gaps):
+        rows.append({"need": need, "req": req, "sys": None, "issue": None, "prs": [],
+                     "test": None, "gaps": gaps})
 
     for need in [r for r in reqs.values() if r["layer"] == "要望"]:
         placed.add(need["id"])
         req_children = [c for c in children.get(need["id"], []) if c["layer"] == "要求"]
         if not req_children:
-            rows.append({"need": need, "req": None, "sys": None, "issue": None, "prs": [],
-                         "test": None, "gaps": []})
+            empty_row(need, None, [])
         for req in req_children:
             placed.add(req["id"])
-            sys_children = [c for c in children.get(req["id"], []) if c["layer"] == "要件"]
-            active = [c for c in sys_children if c["state"] != RETIRED]
-            for s in sys_children:
-                rows.append(sys_row(need, req, s))
+            sys_children_ = [c for c in children.get(req["id"], []) if c["layer"] == "要件"]
+            active = [c for c in sys_children_ if c["state"] != RETIRED]
+            for s in sys_children_:
+                sys_rows(need, req, s)
             if not active and req["state"] != RETIRED:
-                rows.append({"need": need, "req": req, "sys": None, "issue": None, "prs": [],
-                             "test": None, "gaps": ["no-sys"]})
+                empty_row(need, req, ["no-sys"])
     # 親をたどれない行（親 ID の誤りなど）も落とさずに出す。
-    for r in reqs.values():
+    for r in list(reqs.values()):
         if r["id"] in placed:
             continue
         if r["layer"] == "要件":
             parent = reqs.get(r["parent_id"])
-            rows.append(sys_row(None, parent if parent and parent["layer"] == "要求" else None, r))
+            sys_rows(None, parent if parent and parent["layer"] == "要求" else None, r)
         else:
-            rows.append({"need": r if r["layer"] == "要望" else None,
-                         "req": r if r["layer"] == "要求" else None, "sys": None, "issue": None,
-                         "prs": [], "test": None, "gaps": []})
+            empty_row(r if r["layer"] == "要望" else None, r if r["layer"] == "要求" else None, [])
 
     systems = [r for r in reqs.values() if r["layer"] == "要件"]
     gap_counts = {k: sum(k in row["gaps"] for row in rows) for k in GAPS}
+    leaves = [r for r in systems if not prog[r["id"]]["place"]["parent"] and r["state"] != RETIRED]
     summary = {
         "needs": sum(r["layer"] == "要望" for r in reqs.values()),
         "reqs": sum(r["layer"] == "要求" for r in reqs.values()),
         "systems": len(systems),
         "approved": sum(r["state"] == APPROVED and not r["missing_from_source"] for r in systems),
-        "with_issue": sum(r["id"] in issues for r in systems),
-        "with_test": sum(r["id"] in tests for r in systems),
+        "with_issue": sum(prog[r["id"]]["issue"] is not None for r in systems),
+        "with_test": sum(prog[r["id"]]["test"] is not None for r in systems),
+        "leaves": len(leaves),
+        "done": sum(prog[r["id"]]["done"] for r in leaves),
         "gaps": gap_counts,
     }
     last_import = conn.execute("SELECT * FROM imports ORDER BY id DESC LIMIT 1").fetchone()
@@ -159,7 +197,7 @@ def _history(conn, rid: str) -> list[dict]:
     return out
 
 
-def detail(conn: sqlite3.Connection, rid: str, repo: str | None = None) -> dict | None:
+def detail(conn: sqlite3.Connection, rid: str) -> dict | None:
     r = conn.execute("SELECT * FROM requirements WHERE id = ?", (rid,)).fetchone()
     if r is None:
         return None
@@ -178,8 +216,14 @@ def detail(conn: sqlite3.Connection, rid: str, repo: str | None = None) -> dict 
     kids = [dict(c) for c in conn.execute(
         "SELECT * FROM requirements WHERE parent_id = ? ORDER BY id", (rid,))]
 
-    issue = _issue_links(conn, repo).get(rid)
-    prs = _prs_by_issue(conn).get((issue["repo"], issue["number"]), []) if issue else []
+    prog = _progress(conn)
+    x = prog.get(rid)
+    issue = x["issue"] if x else None
+    prs = x["prs"] if x else []
+    # 子要件に分ける前の Issue（親要件の Issue）も、どこにあったか分かるように出す。
+    old_issues = [dict(i) for i in conn.execute(
+        "SELECT * FROM issue_links WHERE req_id = ? ORDER BY repo", (rid,))
+        if not issue or (i["repo"], i["number"]) != (issue["repo"], issue["number"])]
     test_runs = []
     for run in conn.execute(
         "SELECT DISTINCT r.* FROM test_runs r JOIN test_links l ON l.run_id = r.id"
@@ -202,15 +246,17 @@ def detail(conn: sqlite3.Connection, rid: str, repo: str | None = None) -> dict 
         "ancestors": ancestors, "children": kids, "issue": issue, "prs": prs,
         "test_runs": test_runs, "history": _history(conn, rid), "warnings": warnings,
         "gaps": (["suspect"] if suspects else []) + _detail_gaps(
-            r, issue, prs, kids, latest_test_status(conn).get(rid), written),
+            r, issue, prs, kids, latest_test_status(conn).get(rid), written, x["place"] if x else None),
+        "progress": x, "old_issues": old_issues,
+        "child_progress": {c["id"]: prog[c["id"]] for c in kids if c["id"] in prog},
         "suspects": suspects, "code_refs": code_refs, "written_tests": written, "reviews": review_log(conn, rid),
         "column_of": COLUMN_OF,
     }
 
 
-def _detail_gaps(r, issue, prs, kids, test, written=()) -> list[str]:
+def _detail_gaps(r, issue, prs, kids, test, written=(), place=None) -> list[str]:
     if r["layer"] == "要件":
-        return _sys_gaps(r, issue, prs, test, written)
+        return _sys_gaps(r, issue, prs, test, written, place)
     if r["layer"] == "要求" and r["state"] != RETIRED and not any(
             c["layer"] == "要件" and c["state"] != RETIRED for c in kids):
         return ["no-sys"]

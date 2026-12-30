@@ -82,13 +82,40 @@
 </div>
 
 <div>
-  {% if r.layer == '要件' %}
-  <h2>GitHub</h2>
+  {% if r.layer == '要件' and progress and progress.place.parent %}
+  <h2>子要件の完了 {% if progress.done %}<span class="ok">✓ 完了</span>{% else %}<span class="dim">{{ progress.rollup.done_children }}/{{ progress.rollup.total_children }}</span>{% endif %}</h2>
+  <div class="card">
+    <div style="padding:8px 12px" class="dim">親要件にはリポジトリも Issue も付けません。廃止されていない子要件がすべて完了したら完了です。</div>
+    <table>
+      <thead><tr><th>子要件</th><th>リポジトリ</th><th>Issue</th><th>完了</th></tr></thead>
+      <tbody>
+      {% for c in children if c.layer == '要件' and c.state != '廃止' %}{% set cp = child_progress[c.id] %}
+        <tr><td><a class="id" href="/req/{{ c.id }}">{{ c.id }}</a> {{ c.title }}</td>
+          <td>{% if cp.place.parent %}<span class="dim">（子要件）</span>{% elif cp.place.repo %}<span class="id">{{ cp.place.repo }}</span>{% else %}<span class="ng">未定</span>{% endif %}</td>
+          <td>{% if not cp.place.parent %}{{ issue_cell(cp.issue) }}{% else %}<span class="dim">-</span>{% endif %}</td>
+          <td>{% if cp.done %}<span class="ok">✓ 完了</span>{% elif cp.rollup %}<span class="dim">子 {{ cp.rollup.done_children }}/{{ cp.rollup.total_children }}</span>{% else %}<span class="dim">{{ cp.unfinished|join('、') }}</span>{% endif %}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if old_issues %}
+  <h2>子要件に分ける前の Issue</h2>
+  <div class="card"><ul class="plain">
+    {% for i in old_issues %}<li><span class="id">{{ i.repo }}</span> {{ issue_cell(i) }}</li>{% endfor %}
+  </ul></div>
+  {% endif %}
+  {% elif r.layer == '要件' %}
+  <h2>GitHub {% if progress and progress.done %}<span class="ok">✓ 完了</span>{% endif %}</h2>
   <div class="card"><dl class="kv">
+    <dt>リポジトリ</dt><dd>{% if progress and progress.place.repo %}<span class="id">{{ progress.place.repo }}</span> <span class="dim">{{ '（割り当て）' if progress.place.assigned else '（既定のリポジトリ）' }}</span>{% else %}<span class="ng">未定</span> <span class="dim">（<code>reqdb assign {{ r.id }} owner/name</code>）</span>{% endif %}</dd>
     <dt>Issue</dt><dd>{{ issue_cell(issue) }}{% if issue %} <span class="dim">（同期した版 {{ issue.synced_version }}）</span>{% endif %}</dd>
     <dt>PR</dt><dd>{{ pr_list(prs) }}</dd>
+    {% if progress and progress.unfinished %}<dt>未完了の理由</dt><dd class="dim">{{ progress.unfinished|join('、') }}</dd>{% endif %}
+    {% for i in old_issues %}<dt>前の Issue</dt><dd><span class="id">{{ i.repo }}</span> {{ issue_cell(i) }}</dd>{% endfor %}
   </dl></div>
 
+  {% endif %}
+  {% if r.layer == '要件' and not (progress and progress.place.parent) %}
   <h2>テスト</h2>
   <div class="card">
     {% for t in test_runs %}

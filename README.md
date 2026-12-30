@@ -7,7 +7,8 @@ IPA「AI時代の要求管理ハンドブック」をもとにした提案書の
 その Excel 書き出しを本システムの要求管理DBに取り込む。
 ChatGPT が正本の行は取り込み専用で、本システムでは編集も承認もしない。
 
-試す題材は [inquiry-triage-poc](https://github.com/miyakz1192/inquiry-triage-poc)（問い合わせ受付・振り分け）。
+試す題材は [inquiry-triage-poc](https://github.com/miyakz1192/inquiry-triage-poc)（問い合わせ受付・振り分け）と
+[inquiry-notify-poc](https://github.com/miyakz1192/inquiry-notify-poc)（部署への通知）。
 
 ## 進め方
 
@@ -19,7 +20,7 @@ ChatGPT が正本の行は取り込み専用で、本システムでは編集も
 | 3 | テストの要件タグと JUnit XML の結果を取り込む | 済み（`reqdb tests`） |
 | 4 | トレースマトリクスと要件詳細の画面（閲覧のみ） | 済み（`reqdb serve`） |
 | 5 | 中身が変わった要件の下流を要再確認にする | 済み（`reqdb suspects` / `review` / `code-scan`） |
-| 6 | テストを書いていない／書いたが未実行 を区別する（複数リポジトリ対応は保留） | 一部済み（`reqdb code-scan` がテストも読む） |
+| 6 | テストを書いていない／書いたが未実行 を区別する。複数リポジトリと子要件 | 済み（`reqdb code-scan` がテストも読む、`reqdb repo` / `assign`） |
 
 ## 使い方
 
@@ -41,17 +42,20 @@ uv run python -m reqdb add FR-0001 --kind 機能要件 --title 要約する --bo
 uv run python -m reqdb edit FR-0001 --state 承認済み
 
 # GitHub（題材のリポジトリ）との連携。トークンは GITHUB_TOKEN か gh auth token から取る
-export REQDB_GITHUB_REPO=miyakz1192/inquiry-triage-poc
-uv run python -m reqdb issues --dry-run      # 何をするかだけ見る
+uv run python -m reqdb repo add miyakz1192/inquiry-triage-poc --default   # 管理対象を登録（既定）
+uv run python -m reqdb repo add miyakz1192/inquiry-notify-poc
+uv run python -m reqdb repo                  # 登録の一覧
+uv run python -m reqdb assign SUB-032 miyakz1192/inquiry-notify-poc   # 要件にリポジトリを割り当てる
+uv run python -m reqdb issues --dry-run      # 何をするかだけ見る（--repo なしは登録済みすべて）
 uv run python -m reqdb issues                # 承認済みの要件を Issue にする・直す・閉じる
 uv run python -m reqdb prs                   # PR の Closes #N を読んで要件とつなぐ
 uv run python -m reqdb trace                 # 要望→要求→要件→Issue→PR→テスト の一覧と抜け
 
 # テスト結果（JUnit XML）を取り込む
-uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ名>
+uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ名> --repo <owner/name>
 
 # コード中の `req: <ID>` コメントを記録する（安全・法令に関わる要件だけに付ける運用）
-uv run python -m reqdb code-scan ../inquiry-triage-poc --label <ブランチ名> --commit <SHA>
+uv run python -m reqdb code-scan ../inquiry-triage-poc --label <ブランチ名> --commit <SHA> --repo <owner/name>
 
 # 要再確認を見る・見直したら確認済みにする
 uv run python -m reqdb suspects
@@ -98,6 +102,34 @@ DB は `data/requirements.db` にできる。場所は `--db` か環境変数 `R
 - PR はタイトルと本文の `Closes #N`（`Fixes` / `Resolves` なども）を読み、PR → Issue → 要件 をたどる。
 - PoC では GitHub App や Webhook を使わず、コマンドを実行したときに読みに行く。
 
+## 複数リポジトリと子要件（段階6）
+
+仕様は提案書の付録B「B.7」で決めたもの。
+
+- 管理対象のリポジトリを `reqdb repo add` で登録する。`issues` と `prs` は、`--repo` を付けなければ
+  登録済みのリポジトリすべてを順に同期する。`--repo`（か `REQDB_GITHUB_REPO`）で1つに絞れる。
+  登録していないリポジトリを `--repo` で同期すると登録し、既定のリポジトリがなければ既定にする。
+- 要件とリポジトリの対応は、正本の項目とは別の表（`req_repos`）に持つ。取り込みでは消えない。
+  割り当てのない要件は、既定のリポジトリに Issue を置く。既定もなければ抜け「リポジトリが決まっていない」。
+- 複数のリポジトリにまたがる要件は、本システムで子要件を作って分ける（`reqdb add <ID> --parent <要件 ID>`）。
+  要件の親には要件も認める。深さは制限しない。親子が輪になる編集は断る。
+  子要件の ID も `S-001` と同じ形（英大文字1〜4字-数字2〜5桁、例 `SUB-031`）にする。
+  テストの印やコードの `req:` コメントで拾うため。
+- 子要件1つに付けるリポジトリは1つだけ。親要件（廃止されていない子要件を持つ要件）には、
+  リポジトリも Issue も付けない。Issue を持っていた要件を子要件に分けたら、その Issue は
+  「子要件に分けた」とコメントして閉じる（not planned。ラベル `要件廃止` は付けない）。
+- 割り当てを別のリポジトリに変えたら、新しいリポジトリに Issue を作る。古い Issue は勝手に閉じず、
+  同期で「注意」を出す（手で閉じる）。
+- 子要件の完了: Issue が完了として閉じている（not planned の close は含めない）、`Closes` で指す PR に
+  マージ済みが1本以上あり、open の PR が残っていない（マージせずに閉じた PR は数えない）、
+  テストが1件以上あり最新の実行ですべて成功、要再確認が残っていない。
+- 親要件の完了: 廃止されていない子要件（孫以下も）がすべて完了したら完了。
+- `code-scan` と `tests` は `--repo` を付けると、ラベルの前にリポジトリ名を付ける（`inquiry-notify-poc:main`）。
+  リポジトリが違えばブランチ名（main など）が重なるため。
+- 未決定: 子要件をすべて廃止して親が親でなくなったとき、閉じた元の Issue をどうするか
+  （今は親でなくなった要件として扱い、閉じた Issue はそのまま。抜け「Issue が閉じているのに
+  マージ済みの PR がない」が出る）。
+
 ## テストとのつなぎ方
 
 テストと要件は、JUnit XML を通してつなぐ。JUnit XML はほとんどの言語のテストで出せるので、
@@ -128,11 +160,11 @@ pytest 以外の書き方は、まだ読まない（未決定）。
 
 | 画面 | URL | 中身 |
 |---|---|---|
-| トレースマトリクス | `/` | 要望→要求→要件→Issue→PR→テスト を1行ずつ。抜けを赤い印で出し、種類ごとに絞り込める |
-| 要件詳細 | `/req/<ID>` | 本文・項目、上位（要望・要求）と下位、Issue・PR・テストの実行ごとの結果、変更履歴（前後の差分）、取り込み時の警告 |
+| トレースマトリクス | `/` | 要望→要求→要件（→子要件）→リポジトリ→Issue→PR→テスト→完了 を1行ずつ。抜けを赤い印で出し、抜けの種類とリポジトリで絞り込める |
+| 要件詳細 | `/req/<ID>` | 本文・項目、上位（要望・要求・親要件）と下位、リポジトリ、Issue・PR・テストの実行ごとの結果、完了と未完了の理由、変更履歴（前後の差分）、取り込み時の警告。親要件は子要件ごとの完了 |
 | 取り込み履歴 | `/imports` | 取り込んだ書き出しの一覧 |
 
-マトリクスで出す抜け: 有効な要件がない要求 / Issue がない / PR がない /
+マトリクスで出す抜け: 有効な要件がない要求 / リポジトリが決まっていない / Issue がない / PR がない /
 Issue が閉じているのにマージ済みの PR がない / テストがない / テスト未実行 / テスト失敗 /
 廃止なのにテストが残る / 正本から消えた。
 

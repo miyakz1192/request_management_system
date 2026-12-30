@@ -3,7 +3,8 @@
 {% block title %}トレースマトリクス{% endblock %}
 {% block main %}
 <h1>トレースマトリクス</h1>
-<p class="lead">要望 → 要求 → 要件 → Issue → PR → テスト を1行ずつ並べています。赤い印が抜けです。
+<p class="lead">要望 → 要求 → 要件 → リポジトリ → Issue → PR → テスト を1行ずつ並べています。赤い印が抜けです。
+子要件は親要件の下に字下げして並べます。親要件は Issue を持たず、子要件がすべて完了したら完了です。
 {% if last_import %}最新の取り込み: #{{ last_import.id }} {{ last_import.file_name }}（{{ last_import.imported_at }}）{% endif %}</p>
 
 <div class="tiles">
@@ -11,22 +12,32 @@
   <div class="card tile"><div class="n">{{ summary.approved }}</div><div class="l">承認済みの要件</div></div>
   <div class="card tile"><div class="n">{{ summary.with_issue }}</div><div class="l">Issue のある要件</div></div>
   <div class="card tile"><div class="n">{{ summary.with_test }}</div><div class="l">テストのある要件</div></div>
+  <div class="card tile"><div class="n">{{ summary.done }} / {{ summary.leaves }}</div><div class="l">完了した要件（親要件を除く）</div></div>
 </div>
 
 <div class="chips">
   <span class="dim">抜けで絞る:</span>
-  <a class="chip {{ 'on' if not gap }}" href="/{{ '?hide_retired=1' if hide_retired }}">すべて</a>
+  <a class="chip {{ 'on' if not gap }}" href="{{ qs(gap='') }}">すべて</a>
   {% for k, label in GAPS.items() %}
-    <a class="chip {{ 'on' if gap == k }}" href="/?gap={{ k }}{{ '&hide_retired=1' if hide_retired }}">{{ label }}<span class="c">{{ summary.gaps[k] }}</span></a>
+    <a class="chip {{ 'on' if gap == k }}" href="{{ qs(gap=k) }}">{{ label }}<span class="c">{{ summary.gaps[k] }}</span></a>
   {% endfor %}
   <span style="margin-left:12px"></span>
-  <a class="chip {{ 'on' if hide_retired }}" href="/?{{ 'gap=' ~ gap ~ '&' if gap }}hide_retired={{ '0' if hide_retired else '1' }}">廃止を隠す</a>
+  <a class="chip {{ 'on' if hide_retired }}" href="{{ qs(hide_retired='0' if hide_retired else '1') }}">廃止を隠す</a>
 </div>
+{% if repos %}
+<div class="chips">
+  <span class="dim">リポジトリで絞る:</span>
+  <a class="chip {{ 'on' if not repo }}" href="{{ qs(repo='') }}">すべて</a>
+  {% for rp in repos %}
+    <a class="chip {{ 'on' if repo == rp.name }}" href="{{ qs(repo=rp.name) }}">{{ rp.name.split('/')[-1] }}{% if rp.is_default %} <span class="dim">既定</span>{% endif %}</a>
+  {% endfor %}
+</div>
+{% endif %}
 
 <div class="card" style="overflow-x:auto">
 <table>
   <thead><tr>
-    <th>要望</th><th>要求</th><th>要件</th><th>状態</th><th>正本</th><th>Issue</th><th>PR</th><th>テスト</th><th>抜け</th>
+    <th>要望</th><th>要求</th><th>要件</th><th>状態</th><th>正本</th><th>リポジトリ</th><th>Issue</th><th>PR</th><th>テスト</th><th>完了</th><th>抜け</th>
   </tr></thead>
   <tbody>
   {% set ns = namespace(need=None, req=None) %}
@@ -35,19 +46,21 @@
     <tr class="{{ 'retired' if s and s.state == '廃止' }} {{ 'gaprow' if row.gaps }}">
       <td>{% if row.need and row.need.id != ns.need %}{{ reqlink(row.need) }}{% elif row.need %}<span class="dim id">〃</span>{% endif %}</td>
       <td>{% if row.req and (row.req.id != ns.req or row.need and row.need.id != ns.need) %}{{ reqlink(row.req) }}{% elif row.req %}<span class="dim id">〃</span>{% else %}<span class="dim">-</span>{% endif %}</td>
-      <td class="s">{% if s %}<a class="id" href="/req/{{ s.id }}">{{ s.id }}</a> <span class="title">{{ s.title }}</span>
+      <td class="s">{% if s %}{% if row.depth %}<span style="padding-left:{{ row.depth * 16 }}px" class="dim">└</span> {% endif %}<a class="id" href="/req/{{ s.id }}">{{ s.id }}</a> <span class="title">{{ s.title }}</span>
           {% if s.importance == '高' %} <span class="badge gap" title="安全・法令に関わる">高</span>{% endif %}
           {% else %}<span class="dim">（なし）</span>{% endif %}</td>
       <td class="s">{% if s %}{{ state(s.state) }}{% endif %}</td>
       <td class="s">{% if s %}<span class="badge origin">{{ ORIGIN_LABEL[s.origin] }}</span>{% endif %}</td>
-      <td class="s">{% if s %}{{ issue_cell(row.issue) }}{% endif %}</td>
-      <td class="s">{% if s %}{{ pr_list(row.prs) }}{% for p in row.prs if p.pr_number|string in row.suspect_prs %}{% if loop.first %} <span class="sus" title="要件の中身が、この PR が作られたときから変わった">⚠ 要再確認</span>{% endif %}{% endfor %}{% endif %}</td>
-      <td class="s">{% if s %}{% if not row.test and row.written_tests %}<span class="ng" title="テストのコードはあるが、結果（JUnit XML）が取り込まれていない">未実行</span> <span class="dim">コードに {{ row.written_tests }} 件</span>{% else %}{{ test_cell(row.test) }}{% endif %}{% if row.suspect_test %} <span class="sus" title="テストが確かめているのは古い版の要件">⚠ 要再確認</span>{% endif %}{% endif %}</td>
+      <td class="s">{% if s %}{% if row.parent %}<span class="dim" title="親要件にはリポジトリを付けない">（子要件）</span>{% elif row.repo %}<span class="id" title="{{ row.repo }}{{ '（割り当て）' if row.assigned else '（既定のリポジトリ）' }}">{{ row.repo.split('/')[-1] }}</span>{% if not row.assigned %} <span class="dim">既定</span>{% endif %}{% else %}<span class="ng">未定</span>{% endif %}{% endif %}</td>
+      <td class="s">{% if s and not row.parent %}{{ issue_cell(row.issue) }}{% elif s %}<span class="dim">-</span>{% endif %}</td>
+      <td class="s">{% if s and row.parent %}<span class="dim">-</span>{% elif s %}{{ pr_list(row.prs) }}{% for p in row.prs if p.pr_number|string in row.suspect_prs %}{% if loop.first %} <span class="sus" title="要件の中身が、この PR が作られたときから変わった">⚠ 要再確認</span>{% endif %}{% endfor %}{% endif %}</td>
+      <td class="s">{% if s and row.parent %}<span class="dim">-</span>{% elif s %}{% if not row.test and row.written_tests %}<span class="ng" title="テストのコードはあるが、結果（JUnit XML）が取り込まれていない">未実行</span> <span class="dim">コードに {{ row.written_tests }} 件</span>{% else %}{{ test_cell(row.test) }}{% endif %}{% if row.suspect_test %} <span class="sus" title="テストが確かめているのは古い版の要件">⚠ 要再確認</span>{% endif %}{% endif %}</td>
+      <td class="s" style="white-space:nowrap">{% if s and s.state != '廃止' %}{% if row.parent %}<span class="{{ 'ok' if row.done else 'dim' }}" title="直下の子要件の完了数">{{ '✓ ' if row.done }}子 {{ row.rollup.done_children }}/{{ row.rollup.total_children }}</span>{% elif row.done %}<span class="ok">✓ 完了</span>{% else %}<span class="dim" title="{{ row.unfinished|join('、') }}">-</span>{% endif %}{% endif %}</td>
       <td>{% for g in row.gaps %}<span class="badge gap {{ 'gap-suspect' if g == 'suspect' }}">{{ GAPS[g] }}{% if g == 'suspect' and row.suspect_code %}（コード含む）{% endif %}</span> {% endfor %}</td>
     </tr>
     {% set ns.need = row.need.id if row.need else None %}{% set ns.req = row.req.id if row.req else None %}
   {% else %}
-    <tr><td colspan="9" class="dim">該当する行はありません。</td></tr>
+    <tr><td colspan="11" class="dim">該当する行はありません。</td></tr>
   {% endfor %}
   </tbody>
 </table>

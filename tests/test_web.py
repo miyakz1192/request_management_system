@@ -50,7 +50,8 @@ def test_マトリクスに抜けが出る(db_path):
     assert "missing" in gaps[("R-001", "S-015")]
     assert "test-fail" in gaps[("R-002", "S-004")]
     assert "no-test" not in gaps[("R-001", "S-002")]
-    assert "no-issue" in gaps[("R-001", "S-002")]  # Issue の同期をしていない
+    # リポジトリを1つも登録していないので、Issue の置き場が決まらない（Issue がない、とは別に出す）
+    assert gaps[("R-001", "S-002")] == ["no-repo"]
     assert data["summary"]["needs"] == 5 and data["summary"]["systems"] == 16
 
 

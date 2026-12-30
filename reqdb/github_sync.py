@@ -4,6 +4,9 @@
   要件の中身が変われば Issue を書き直して変更点をコメントし、廃止されたら閉じる。
   Issue のタイトルと本文は DB から作るので、GitHub 側で直しても次の同期で戻る。
 - PR の読み取り: PR のタイトルと本文の `Closes #N` から、PR → Issue → 要件 をたどる。
+
+複数リポジトリ（段階6）: 同期はリポジトリごとに行う。Issue を置くのは、その要件に割り当てた
+リポジトリ（なければ既定のリポジトリ）だけ。子要件を持つ親要件には Issue を置かない。
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from .model import APPROVED, CONTENT_FIELDS, COLUMN_OF, ORIGIN_LABEL, RETIRED
+from .repos import placement
 
 REQ_LABEL_PREFIX = "req:"
 LABEL_REQ = "要件"
@@ -61,6 +65,9 @@ CLOSES_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    from .repos import ensure_schema as ensure_repo_schema
+
+    ensure_repo_schema(conn)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(issue_links)")}
     if "state_reason" not in cols:  # 段階5までに作った DB には列がない
         conn.execute("ALTER TABLE issue_links ADD COLUMN state_reason TEXT NOT NULL DEFAULT ''")
@@ -83,7 +90,7 @@ def issue_title(r) -> str:
 
 
 def issue_body(conn: sqlite3.Connection, r) -> str:
-    parent = conn.execute("SELECT id, title FROM requirements WHERE id = ?",
+    parent = conn.execute("SELECT id, title FROM requirements WHERE id = ?",  # 要求か、親要件
                           (r["parent_id"],)).fetchone()
     lines = [
         r["body"],
@@ -92,7 +99,7 @@ def issue_body(conn: sqlite3.Connection, r) -> str:
         "|---|---|",
         f"| 要件 ID | `{r['id']}` |",
         f"| 種別 | {r['kind']} |",
-        f"| 親の要求 | {f'`{parent[0]}` {parent[1]}' if parent else '-'} |",
+        f"| 親 | {f'`{parent[0]}` {parent[1]}' if parent else '-'} |",
         f"| 重要度 | {r['importance'] or '-'} |",
         f"| 根拠ルール | {r['rule'] or '-'} |",
         f"| 状態 | {r['state']} |",
@@ -211,6 +218,16 @@ def refresh_issue_states(conn: sqlite3.Connection, client, write: bool = True) -
     return remote
 
 
+def _register(conn: sqlite3.Connection, repo: str) -> None:
+    """同期したリポジトリを管理対象に登録する。既定のリポジトリがまだなければ既定にする。
+
+    段階5までと同じ使い方（--repo か REQDB_GITHUB_REPO で1つだけ指定する）でも動くようにするため。
+    """
+    from .repos import add_repo, default_repo
+
+    add_repo(conn, repo, default=default_repo(conn) is None)
+
+
 def link_existing_issues(conn: sqlite3.Connection, client) -> list[IssueAction]:
     """GitHub を変えずに、`req:<ID>` ラベルの既存 Issue を要件に対応付けるだけ行う。
 
@@ -218,10 +235,12 @@ def link_existing_issues(conn: sqlite3.Connection, client) -> list[IssueAction]:
     """
     ensure_schema(conn)
     repo = client.repo
+    _register(conn, repo)
+    place = placement(conn)
     actions = []
     linked = {r["req_id"] for r in conn.execute("SELECT req_id FROM issue_links WHERE repo = ?", (repo,))}
     for r in conn.execute("SELECT * FROM requirements WHERE layer = '要件' ORDER BY id").fetchall():
-        if r["id"] in linked:
+        if r["id"] in linked or place[r["id"]]["parent"] or place[r["id"]]["repo"] != repo:
             continue
         found = client.issues_with_label(req_label(r["id"]))
         if not found:
@@ -237,10 +256,12 @@ def sync_issues(conn: sqlite3.Connection, client, dry_run: bool = False) -> list
     """要件の状態に合わせて Issue を作る・書き直す・閉じる。"""
     ensure_schema(conn)
     repo = client.repo
+    _register(conn, repo)
     actions: list[IssueAction] = []
     links = {row["req_id"]: row for row in
              conn.execute("SELECT * FROM issue_links WHERE repo = ?", (repo,))}
     reqs = conn.execute("SELECT * FROM requirements WHERE layer = '要件' ORDER BY id").fetchall()
+    place = placement(conn)
     remote = refresh_issue_states(conn, client, write=not dry_run)
     links = {rid: {**dict(row), **({"state": remote[row["number"]]["state"]}
                                    if row["number"] in remote else {})}
@@ -260,6 +281,28 @@ def sync_issues(conn: sqlite3.Connection, client, dry_run: bool = False) -> list
         adopted = False
         approved = r["state"] == APPROVED and not r["missing_from_source"]
         retired = r["state"] == RETIRED
+        p = place.get(rid, {"parent": False, "repo": None})
+        # このリポジトリで扱うのは、ここに Issue を置く要件と、ここに Issue が既にある要件だけ。
+        if link is None and (p["parent"] or p["repo"] != repo):
+            continue
+        if link is not None and not retired and p["parent"]:
+            # 子要件に分けた。親要件には Issue を置かないので閉じる（廃止ではないのでラベルは付けない）。
+            if link["state"] == "open":
+                kids = ", ".join(f"`{c}`" for c in p.get("children", [])) or "子要件"
+                number = link["number"]
+                actions.append(IssueAction(rid, "閉じる", number, "子要件に分けた"))
+                if not dry_run:
+                    client.add_comment(number, f"要件 `{rid}` は子要件（{kids}）に分けました。"
+                                               "実装は子要件の Issue で進めます。この Issue は閉じます。")
+                    issue = client.update_issue(number, state="closed", state_reason="not_planned")
+                    with conn:
+                        _save_link(conn, repo, r, issue)
+            continue
+        if link is not None and not retired and p["repo"] != repo:
+            if link["state"] == "open":
+                actions.append(IssueAction(rid, "注意", link["number"],
+                                           f"担当が {p['repo'] or '（未定）'} に変わった。この Issue は手で閉じる"))
+            continue
 
         if link is None and (approved or retired):
             # DB に対応がなくても、GitHub に同じラベルの Issue があれば引き継ぐ（作り直さない）。
@@ -355,6 +398,7 @@ def sync_pulls(conn: sqlite3.Connection, client) -> list[dict]:
     """PR を読み、`Closes #N` で要件とつなぐ。つないだ行の一覧を返す。"""
     ensure_schema(conn)
     repo = client.repo
+    _register(conn, repo)
     by_issue = {row["number"]: row["req_id"] for row in
                 conn.execute("SELECT number, req_id FROM issue_links WHERE repo = ?", (repo,))}
     refresh_issue_states(conn, client)  # PR のマージで閉じた Issue を DB に写す
@@ -392,21 +436,43 @@ def sync_pulls(conn: sqlite3.Connection, client) -> list[dict]:
 # ---------------------------------------------------------------- つながりの一覧
 
 
-def trace_rows(conn: sqlite3.Connection, repo: str | None = None) -> list[dict]:
-    """要件ごとに、親の要求・要望、Issue、PR を並べる。"""
+def current_issues(conn: sqlite3.Connection, place: dict | None = None) -> dict[str, dict]:
+    """要件 → 今の Issue。担当リポジトリの Issue を選ぶ。親要件（子要件に分けたもの）は含めない。
+
+    担当が変わって新しいリポジトリにまだ Issue がなければ、古いリポジトリの Issue を出す。
+    """
+    ensure_schema(conn)
+    place = place if place is not None else placement(conn)
+    out: dict[str, dict] = {}
+    for row in conn.execute("SELECT * FROM issue_links ORDER BY repo"):
+        p = place.get(row["req_id"])
+        if p is None or p["parent"]:
+            continue
+        if row["req_id"] not in out or row["repo"] == p["repo"]:
+            out[row["req_id"]] = dict(row)
+    return out
+
+
+def trace_rows(conn: sqlite3.Connection) -> list[dict]:
+    """要件ごとに、親の要求・要望、担当リポジトリ、Issue、PR を並べる。"""
     ensure_schema(conn)
     out = []
-    reqs = conn.execute("SELECT * FROM requirements WHERE layer = '要件' ORDER BY id").fetchall()
-    for r in reqs:
-        need = conn.execute(
-            "SELECT p.id FROM requirements c JOIN requirements p ON p.id = c.parent_id WHERE c.id = ?",
-            (r["parent_id"],)).fetchone()
-        q = "SELECT * FROM issue_links WHERE req_id = ?" + (" AND repo = ?" if repo else "")
-        link = conn.execute(q, (r["id"], repo) if repo else (r["id"],)).fetchone()
+    place = placement(conn)
+    issues = current_issues(conn, place)
+    reqs = {r["id"]: r for r in conn.execute("SELECT * FROM requirements ORDER BY id")}
+    for r in [r for r in reqs.values() if r["layer"] == "要件"]:
+        # 親要件をたどって要求と要望を見つける。
+        req, seen = reqs.get(r["parent_id"]), {r["id"]}
+        while req is not None and req["layer"] == "要件" and req["id"] not in seen:
+            seen.add(req["id"])
+            req = reqs.get(req["parent_id"])
+        need = reqs.get(req["parent_id"]) if req is not None else None
+        link = issues.get(r["id"])
         prs = []
         if link:
             prs = conn.execute(
                 "SELECT * FROM pr_links WHERE repo = ? AND issue_number = ? ORDER BY pr_number",
                 (link["repo"], link["number"])).fetchall()
-        out.append({"req": r, "need_id": need[0] if need else "", "issue": link, "prs": prs})
+        out.append({"req": r, "need_id": need["id"] if need else "", "issue": link, "prs": prs,
+                    **place.get(r["id"], {"parent": False, "repo": None, "assigned": False})})
     return out
