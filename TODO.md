@@ -69,5 +69,5 @@ Issue は要件1件につき1つで、要件が変わったら同じ Issue を�
 - [x] 4.2 の判定（成功・警告・失敗）と、4.3 のコメント（要件・別の要件のファイル・影響しそうなテスト）
 - [x] PR のコメント（1つを書き直す）と commit status `reqdb/trace` に書く。変化がなければ書かない
 - [ ] 実データで確かめる。inquiry-triage-poc の open の PR に書き、失敗の例も1つ見る
-- [ ] 未決定: いつ実行するか（今は手で `check-prs`。cron で回すか、GitHub App にするか）
+- [x] いつ実行するか: systemd のタイマーで 5 分おきに `issues` → `prs` → `check-prs`（2026-12-30 利用者の判断。GitHub App にはしない）
 - [ ] 未決定: 画面に PR ごとの判定と trace:none 率（6.5）を出すか

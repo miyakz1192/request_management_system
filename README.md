@@ -68,6 +68,7 @@ uv run python -m reqdb review S-006 --kind test --note "3年で確かめるよ�
 uv run python -m reqdb issues --link-only
 
 # 閲覧専用の画面。ポートは portreg が決める（番号はコードにも README にも書かない）
+# 常用は systemd（下の「自動起動と定期同期」）。手で動かすときは:
 portreg exec request_management_system -- uv run python -m reqdb serve
 portreg show request_management_system       # 割り当てたポートの確認
 
@@ -104,6 +105,29 @@ DB は `data/requirements.db` にできる。場所は `--db` か環境変数 `R
   Issue の本文に書かれた版が今の版と同じなら、書き直しも開き直しもしない。
 - PR はタイトルと本文の `Closes #N`（`Fixes` / `Resolves` なども）を読み、PR → Issue → 要件 をたどる。
 - PoC では GitHub App や Webhook を使わず、コマンドを実行したときに読みに行く。
+
+## 自動起動と定期同期（systemd ユーザーユニット）
+
+定義の正は `deploy/` にあり、`sh deploy/install.sh` で `~/.config/systemd/user/` に置いて有効にする（sudo は要らない）。
+
+| ユニット | すること |
+|---|---|
+| `reqdb-web.service` | 閲覧画面を常に動かす。VM を再起動しても立ち上がる |
+| `reqdb-sync.timer` → `reqdb-sync.service` | 5 分おきに `issues` → `prs` → `check-prs` を順に行う（`deploy/reqdb-sync.sh`） |
+
+- ポートは portreg が置く drop-in（`reqdb-web.service.d/override.conf`）の env ファイルが決める。ユニットには書かない。
+- 定期同期は GitHub に書く（Issue の作成・書き直し・クローズ、PR のコメントと commit status）。
+  書かせたくなければ `deploy/reqdb-sync.sh` から `issues` と `check-prs` の行を消す。
+- テスト結果（JUnit XML）と `code-scan` は CI とつながっていないので、今も手で取り込む。
+- ユニットは作業ディレクトリのコードを動かす。ブランチを切り替えると、動くコードも変わる。
+  コードを変えたら `systemctl --user restart reqdb-web`。
+
+```sh
+systemctl --user status reqdb-web reqdb-sync.timer
+journalctl --user -u reqdb-sync -n 50          # 同期と trace チェックの結果
+systemctl --user start reqdb-sync.service      # 今すぐ同期する
+systemctl --user disable --now reqdb-sync.timer # 定期同期を止める
+```
 
 ## PR の trace チェック（段階7）
 

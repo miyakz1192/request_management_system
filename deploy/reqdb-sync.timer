@@ -1,0 +1,14 @@
+# reqdb-sync.service を 5 分おきに動かす。間隔は OnUnitActiveSec で変える。
+# 止めるとき: systemctl --user disable --now reqdb-sync.timer
+
+[Unit]
+Description=要求管理DB（reqdb）: 5 分おきに GitHub と同期する
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+Unit=reqdb-sync.service
+
+[Install]
+WantedBy=timers.target

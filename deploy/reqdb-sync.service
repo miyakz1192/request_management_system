@@ -1,0 +1,16 @@
+# GitHub との同期と PR の trace チェック（reqdb-sync.timer が起動する）。
+# 手で動かすとき: systemctl --user start reqdb-sync.service
+# 結果を見るとき: journalctl --user -u reqdb-sync -n 50
+#
+# GitHub のトークンは gh auth token から取る（環境変数 GITHUB_TOKEN があればそちら）。
+
+[Unit]
+Description=要求管理DB（reqdb）: GitHub との同期と PR の trace チェック
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/miyakz/request_management_system
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/miyakz/request_management_system/deploy/reqdb-sync.sh
+NoNewPrivileges=true
+PrivateTmp=true
