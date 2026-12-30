@@ -155,8 +155,15 @@ def test_成果物のない実行や壊れた成果物は飛ばす(env):
     gh.add_run(sha, 1, artifact=False)
     res = collect(conn, gh, mirror=mirror)
     assert res.imported == [] and res.notes == []
-    gh.add_run(sha, 2)
-    gh.blobs[20] = b"not a zip"
+    gh.add_run(sha, 3)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("junit.xml", "<testsuite tests='0'></testsuite>")
+    gh.blobs[30] = buf.getvalue()
+    res = collect(conn, gh, mirror=mirror)
+    assert res.empty == ["feat/s-001"] and res.notes == []  # テストが0件は注意にしない
+    gh.add_run(sha, 4)
+    gh.blobs[40] = b"not a zip"
     res = collect(conn, gh, mirror=mirror)
     assert res.imported == [] and "取り込めなかった" in res.notes[0]
 

@@ -342,6 +342,8 @@ def cmd_collect(conn, args) -> int:
                 print(f"  消した（今は対象でないブランチ）: {label}")
             for label, sha, n, failed in res.imported:
                 print(f"  テスト結果を取り込んだ: {label} @{sha[:7]}  {n} 件（失敗 {failed}）")
+            if res.empty:
+                print(f"  テストが0件だった（取り込むものがない）: {', '.join(res.empty)}")
             for note in res.notes:
                 print(f"  注意: {note}")
     except GitHubError as e:

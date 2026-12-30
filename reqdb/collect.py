@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS ci_imports (
 """
 
 ARTIFACT_NAME = "reqdb-junit"
+EMPTY = "testcase が1つもない"  # test_results.import_junit が断るときの文言
 DEFAULT_MIRRORS = Path("data") / "repos"
 
 
@@ -88,6 +89,7 @@ class CollectResult:
     skipped: list[str] = field(default_factory=list)  # 前回と同じで読まなかったラベル
     removed: list[str] = field(default_factory=list)  # 閉じた PR などで消したラベル
     imported: list[tuple[str, str, int, int]] = field(default_factory=list)  # ラベル, コミット, 件数, 失敗数
+    empty: list[str] = field(default_factory=list)  # テストが0件だった（main にまだテストがない など）ラベル
     notes: list[str] = field(default_factory=list)
 
 
@@ -207,7 +209,10 @@ def import_ci_results(conn: sqlite3.Connection, client, tgts: list[Target], resu
                                         sum(c.outcome in ("失敗", "エラー") for c in res.cases)))
             except (TestImportRejected, zipfile.BadZipFile) as e:
                 note = str(e)[:200]
-                result.notes.append(f"{t.label}: 実行 {run['id']} の成果物を取り込めなかった（{note}）")
+                if isinstance(e, TestImportRejected) and note == EMPTY:
+                    result.empty.append(t.label)  # 問題ではないので注意にしない
+                else:
+                    result.notes.append(f"{t.label}: 実行 {run['id']} の成果物を取り込めなかった（{note}）")
             with conn:
                 conn.execute("INSERT INTO ci_imports (repo, artifact_id, run_id, commit_sha, label, test_run_id,"
                              " note, imported_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
