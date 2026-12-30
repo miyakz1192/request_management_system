@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}PR の trace チェック{% endblock %}
+{% block main %}
+<h1>PR の trace チェック</h1>
+<p class="lead">PR が要件に紐付いているかの判定です（提案書 4.2）。5 分おきの同期（<code>reqdb check-prs</code>）が open の PR を判定し、
+PR にもコメントと結果の印 <code>reqdb/trace</code> を書いています。警告は失敗にしません。</p>
+
+<div class="tiles">
+  <div class="card tile"><div class="n">{{ all_checks|selectattr('pr_state', 'equalto', 'open')|list|length }}</div><div class="l">判定した open の PR</div></div>
+  <div class="card tile"><div class="n ng">{{ all_checks|selectattr('pr_state', 'equalto', 'open')|selectattr('state', 'equalto', 'failure')|list|length }}</div><div class="l">失敗（open）</div></div>
+  <div class="card tile"><div class="n">{% if rate.merged.pct is not none %}{{ rate.merged.pct }}%{% else %}-{% endif %}</div>
+    <div class="l">trace:none 率（マージ済み {{ rate.merged.none }} / {{ rate.merged.total }}）</div></div>
+  <div class="card tile"><div class="n">{% if rate.open.pct is not none %}{{ rate.open.pct }}%{% else %}-{% endif %}</div>
+    <div class="l">参考: open の PR の trace:none 率（{{ rate.open.none }} / {{ rate.open.total }}）</div></div>
+</div>
+
+<div class="card" style="padding:8px 12px; margin-bottom:16px">
+  <strong>trace:none の理由の内訳</strong>
+  <span class="dim">（マージ済み / open）</span>
+  {% for k in reasons %}
+    <span class="badge st-下書き" style="margin-left:8px">{{ k }} {{ rate.merged.reasons.get(k, 0) }} / {{ rate.open.reasons.get(k, 0) }}</span>
+  {% endfor %}
+  <div class="dim" style="margin-top:4px">trace:none 率は提案書 6.5 の指標。マージされた PR のうち、要件に紐付けずに入った変更の割合を見る。判定する前にマージされた PR は数えていない。</div>
+</div>
+
+<div class="chips">
+  <span class="dim">PR の状態で絞る:</span>
+  {% for k, label in [('', 'すべて'), ('open', 'open'), ('merged', 'マージ済み'), ('closed', '閉じた')] %}
+    <a class="chip {{ 'on' if state == k }}" href="/prs{{ '?state=' ~ k if k }}">{{ label }}</a>
+  {% endfor %}
+</div>
+
+<div class="card" style="overflow-x:auto">
+<table>
+  <thead><tr><th>リポジトリ</th><th>PR</th><th>状態</th><th>判定</th><th>紐付いた要件</th><th>判定の中身</th><th>判定した日時</th></tr></thead>
+  <tbody>
+  {% for c in checks %}
+    <tr class="{{ 'gaprow' if c.state == 'failure' and c.pr_state == 'open' }}">
+      <td class="id">{{ c.repo.split('/')[-1] }}</td>
+      <td>{% if c.url %}<a href="{{ c.url }}">#{{ c.pr_number }}</a>{% else %}#{{ c.pr_number }}{% endif %} {{ c.title }}</td>
+      <td>{{ {'open': 'open', 'merged': 'マージ済み', 'closed': '閉じた'}[c.pr_state] }}</td>
+      <td style="white-space:nowrap">{% set warned = c.findings|selectattr(0, 'equalto', 'warn')|list %}{% if c.state == 'failure' %}<span class="ng">✗ 失敗</span>{% elif warned %}<span class="sus">⚠ 成功（警告あり）</span>{% else %}<span class="ok">✓ 成功</span>{% endif %}
+        {% if c.none_reason %}<br><span class="badge st-下書き">trace:none · {{ c.none_reason }}</span>{% endif %}</td>
+      <td>{% for rid in c.req_list %}<a class="id" href="/req/{{ rid }}">{{ rid }}</a>{% if not loop.last %}<br>{% endif %}{% else %}<span class="dim">-</span>{% endfor %}</td>
+      <td>{% for level, msg in c.findings %}<div><span class="{{ {'ok': 'ok', 'warn': 'sus', 'fail': 'ng'}[level] }}">{{ {'ok': '✓', 'warn': '⚠', 'fail': '✗'}[level] }}</span> {{ msg }}</div>{% else %}<span class="dim">{{ c.summary }}</span>{% endfor %}</td>
+      <td class="dim" style="white-space:nowrap">{{ c.checked_at }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7" class="dim">まだ判定した PR はありません。</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

@@ -31,15 +31,24 @@ GAPS = {
 
 
 def ensure_schemas(conn: sqlite3.Connection) -> None:
+    from .collect import ensure_schema as ensure_collect_schema
+    from .trace_check import ensure_schema as ensure_trace_schema
+
     ensure_github_schema(conn)
     ensure_test_schema(conn)
     ensure_suspect_schema(conn)
+    ensure_trace_schema(conn)
+    ensure_collect_schema(conn)
 
 
 def _prs_by_issue(conn):
+    """Issue → それを閉じる PR。PR には trace チェックの判定（trace）を付ける。"""
+    checks = {(r["repo"], r["pr_number"]): dict(r) for r in conn.execute(
+        "SELECT repo, pr_number, state, summary FROM trace_checks")}
     out: dict[tuple[str, int], list[dict]] = {}
     for r in conn.execute("SELECT * FROM pr_links ORDER BY pr_number"):
-        out.setdefault((r["repo"], r["issue_number"]), []).append(dict(r))
+        out.setdefault((r["repo"], r["issue_number"]), []).append(
+            {**dict(r), "trace": checks.get((r["repo"], r["pr_number"]))})
     return out
 
 
