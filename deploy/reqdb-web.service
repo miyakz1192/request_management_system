@@ -1,0 +1,29 @@
+# 要求管理DB の閲覧画面（reqdb serve）の systemd ユーザーユニット。
+#
+# これが定義の正。設置は deploy/install.sh が ~/.config/systemd/user/ に複製する
+# （ユーザーユニットなので sudo は要らない）。
+#
+# **ポート番号をここに書かない。** 正は ~/port_manager/ports.toml だけで、
+# portreg が置く drop-in（reqdb-web.service.d/override.conf）の EnvironmentFile が PORT と BIND を決める。
+# LAN 公開済み（lily2-butler の proxy）。ポートを変える・やめるときは lily2-butler に知らせる。
+
+[Unit]
+Description=要求管理DB（reqdb）の閲覧画面
+Documentation=file:///home/miyakz/request_management_system/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/miyakz/request_management_system
+Environment=PYTHONUNBUFFERED=1
+# uv run ではなく venv の python を直に呼ぶ。起動時に uv が依存の解決を試みて失敗しないように。
+# 依存を変えたら `uv sync` のあとに restart する。
+ExecStart=/home/miyakz/request_management_system/.venv/bin/python -m reqdb serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
