@@ -68,6 +68,8 @@ Issue は要件1件につき1つで、要件が変わったら同じ Issue を�
 
 - [x] 4.2 の判定（成功・警告・失敗）と、4.3 のコメント（要件・別の要件のファイル・影響しそうなテスト）
 - [x] PR のコメント（1つを書き直す）と commit status `reqdb/trace` に書く。変化がなければ書かない
-- [ ] 実データで確かめる。inquiry-triage-poc の open の PR に書き、失敗の例も1つ見る
+- [x] 実データで確かめる。inquiry-triage-poc の open の PR に書き、失敗の例も1つ見る
+      （2026-12-30。#14・#18 成功、#15・#19 成功で警告1件、デモ PR #21 は重要度「高」の S-006 のコードを
+      trace:none で変えたので失敗。commit status はトークンに Commit statuses の書き込み権限を足してから書けた）
 - [ ] 未決定: いつ実行するか（今は手で `check-prs`。cron で回すか、GitHub App にするか）
 - [ ] 未決定: 画面に PR ごとの判定と trace:none 率（6.5）を出すか
