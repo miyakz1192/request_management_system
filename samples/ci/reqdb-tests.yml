@@ -1,0 +1,43 @@
+# 要求管理DB（reqdb）にテスト結果を渡すための GitHub Actions。
+# 管理対象のリポジトリの .github/workflows/ に置く。
+#
+# PR と main への push で pytest を走らせ、JUnit XML を成果物 reqdb-junit として残す。
+# reqdb は 5 分おきの同期（reqdb collect）でこの成果物を取りに来て、要件ごとの成否として取り込む。
+# テストに要件 ID を付けるには、conftest.py で @pytest.mark.req("S-001") を JUnit XML の
+# property name="req" に変える（pyproject.toml の junit_family = "xunit1" も要る）。
+name: reqdb-tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: テストを走らせる
+        run: |
+          pip install -q pytest
+          if [ -f pyproject.toml ]; then pip install -q -e . || true; fi
+          set +e
+          python -m pytest --junitxml=junit.xml
+          rc=$?
+          # 5 = テストが1つもない（main にまだコードがないときなど）。失敗にしない
+          if [ "$rc" -eq 5 ]; then exit 0; fi
+          exit "$rc"
+      - name: 結果を reqdb に渡す（成果物として残す）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reqdb-junit
+          path: junit.xml
+          if-no-files-found: ignore
+          retention-days: 30

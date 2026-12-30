@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from .github_sync import closing_issue_numbers
 from .github_sync import ensure_schema as ensure_github_schema
 from .model import APPROVED, RETIRED
-from .repos import default_repo, placement
+from .repos import default_repo, labels_of_repo, placement
 from .suspects import CODE_REF_RE, suspects_by_req
 from .suspects import ensure_schema as ensure_suspect_schema
 from .test_results import latest_test_status
@@ -104,21 +104,11 @@ def _now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
-def _labels_of_repo(label: str, repo: str, is_default: bool) -> bool:
-    """code-scan のラベルがそのリポジトリのものか。`--repo` 付きは「名前:ブランチ」、なしは既定のリポジトリとみなす。
-
-    git のブランチ名には `:` を使えないので、`:` の有無で見分けられる。
-    """
-    if ":" in label:
-        return label.split(":", 1)[0] == repo.split("/")[-1]
-    return is_default
-
-
 def _refs(conn, table: str, repo: str) -> list[dict]:
     is_default = default_repo(conn) == repo
     cols = "path, req_id, label" + (", test_name" if table == "test_refs" else "")
     return [dict(r) for r in conn.execute(f"SELECT DISTINCT {cols} FROM {table}")
-            if _labels_of_repo(r["label"], repo, is_default)]
+            if labels_of_repo(r["label"], repo, is_default)]
 
 
 def linked_requirements(conn, repo: str, pr: dict) -> list[dict]:

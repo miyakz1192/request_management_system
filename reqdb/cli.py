@@ -16,6 +16,7 @@
   uv run python -m reqdb prs [--repo owner/name]
   uv run python -m reqdb trace
   uv run python -m reqdb check-prs [--repo owner/name] [--pr N] [--dry-run]   （PR の trace チェック）
+  uv run python -m reqdb collect [--repo owner/name] [--force]   （コードの読み取りと CI のテスト結果の取り込み）
   uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ> [--repo owner/name]
   uv run python -m reqdb code-scan <dir> --label <ブランチ> --commit <SHA> [--repo owner/name]
   uv run python -m reqdb suspects
@@ -28,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import unicodedata
 
@@ -36,6 +38,7 @@ from .edit import ReadOnlyRecord, add_requirement, edit_requirement
 from .github_client import GitHubClient, GitHubError
 from .github_sync import link_existing_issues, sync_issues, sync_pulls, trace_rows
 from .trace_check import check_pulls
+from .collect import collect
 from .repos import RepoError, add_repo, assign, default_repo, list_repos, remove_repo
 from .suspects import find_suspects, review, scan_code, suspects_by_req, test_refs_by_req
 from .test_results import TestImportRejected, import_junit, latest_test_status, status_text
@@ -326,6 +329,31 @@ def cmd_check_prs(conn, args) -> int:
     return 5 if failed and args.strict else 0
 
 
+def cmd_collect(conn, args) -> int:
+    try:
+        for client in _clients(conn, args):
+            res = collect(conn, client, force=args.force)
+            print(f"コードと CI の結果の取り込み: {client.repo}")
+            for label, sha, codes, tests in res.scanned:
+                print(f"  読んだ: {label} @{sha[:7]}  req: コメント {codes} 件、要件 ID の付いたテスト {tests} 件")
+            if res.skipped:
+                print(f"  前回と同じコミットなので読まなかった: {', '.join(res.skipped)}")
+            for label in res.removed:
+                print(f"  消した（今は対象でないブランチ）: {label}")
+            for label, sha, n, failed in res.imported:
+                print(f"  テスト結果を取り込んだ: {label} @{sha[:7]}  {n} 件（失敗 {failed}）")
+            for note in res.notes:
+                print(f"  注意: {note}")
+    except GitHubError as e:
+        print(f"取り込みに失敗した: {e}", file=sys.stderr)
+        return 4
+    except subprocess.CalledProcessError as e:
+        print(f"git に失敗した: {' '.join(map(str, e.cmd[:3]))} … {(e.stderr or b'').decode(errors='replace')[:300]}",
+              file=sys.stderr)
+        return 4
+    return 0
+
+
 def cmd_repo(conn, args) -> int:
     if args.action != "list" and not args.name:
         print(f"reqdb repo {args.action} owner/name のようにリポジトリを指定する", file=sys.stderr)
@@ -592,6 +620,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--show-comment", action="store_true", help="PR に書くコメントも出す")
     s.add_argument("--strict", action="store_true", help="失敗の PR があれば終了コード 5 にする")
     s.set_defaults(func=cmd_check_prs)
+
+    s = sub.add_parser("collect", help="main と open の PR のコードを読み、CI のテスト結果を取り込む")
+    s.add_argument("--repo", help=repo_help)
+    s.add_argument("--force", action="store_true", help="前回と同じコミットでも読み直す")
+    s.set_defaults(func=cmd_collect)
 
     s = sub.add_parser("repo", help="管理対象のリポジトリを登録する・一覧する")
     s.add_argument("action", nargs="?", default="list", choices=["list", "add", "default", "remove"])
