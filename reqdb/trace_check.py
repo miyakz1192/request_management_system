@@ -23,6 +23,7 @@ PR が要件に紐付いているかを判定し、結果を PR のコメント�
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -94,10 +95,25 @@ class PrCheck:
         return "成功（" + ", ".join(r["id"] for r in self.linked) + "）"
 
 
+# 画面に出すために後から足した列（段階7の DB にはない）。
+EXTRA_COLUMNS = {
+    "title": "TEXT NOT NULL DEFAULT ''",
+    "url": "TEXT NOT NULL DEFAULT ''",
+    "pr_state": "TEXT NOT NULL DEFAULT 'open'",   # open / merged / closed
+    "findings": "TEXT NOT NULL DEFAULT '[]'",     # [[level, message], ...]
+}
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     ensure_github_schema(conn)
     ensure_suspect_schema(conn)
     conn.executescript(SCHEMA)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(trace_checks)")}
+    missing = [(c, d) for c, d in EXTRA_COLUMNS.items() if c not in cols]
+    if missing:
+        with conn:
+            for c, d in missing:
+                conn.execute(f"ALTER TABLE trace_checks ADD COLUMN {c} {d}")
 
 
 def _now() -> str:
@@ -245,12 +261,22 @@ def check_pulls(conn: sqlite3.Connection, client, numbers: list[int] | None = No
 
     前回と同じコミット・同じ結果なら書かない（--force で書き直す）。コメントは1つを書き直して使う。
     commit status を書く権限がトークンにないときは、コメントだけ書いて status_error に理由を返す。
+    その PR は次の実行で status をもう一度試す。
     """
     ensure_schema(conn)
     repo = client.repo
     results = []
     for pr in client.pulls():
-        if pr["state"] != "open" or (numbers and pr["number"] not in numbers):
+        if numbers and pr["number"] not in numbers:
+            continue
+        if pr["state"] != "open":
+            # 判定したことのある PR がマージ・クローズされたら、その状態だけ写す（trace:none 率の母数になる）。
+            if not dry_run:
+                with conn:
+                    conn.execute("UPDATE trace_checks SET pr_state = ?, title = COALESCE(NULLIF(title, ''), ?),"
+                                 " url = COALESCE(NULLIF(url, ''), ?) WHERE repo = ? AND pr_number = ?",
+                                 ("merged" if pr.get("merged_at") else "closed", pr.get("title") or "",
+                                  pr.get("html_url") or "", repo, pr["number"]))
             continue
         check = evaluate(conn, repo, pr, client.pull_files(pr["number"]))
         last = conn.execute("SELECT head_sha, comment, state FROM trace_checks WHERE repo = ? AND pr_number = ?",
@@ -259,7 +285,14 @@ def check_pulls(conn: sqlite3.Connection, client, numbers: list[int] | None = No
             check.head_sha, check.comment, check.state)
         res = CheckResult(check, posted=False)
         results.append(res)
-        if dry_run or (same and not force):
+        if dry_run:
+            continue
+        meta = (pr.get("title") or "", pr.get("html_url") or "",
+                json.dumps([[f.level, f.message] for f in check.findings], ensure_ascii=False))
+        if same and not force:
+            with conn:  # GitHub には書かないが、画面に出す中身は今の判定にそろえる
+                conn.execute("UPDATE trace_checks SET title = ?, url = ?, findings = ?, pr_state = 'open'"
+                             " WHERE repo = ? AND pr_number = ?", (*meta, repo, pr["number"]))
             continue
         mine = [c for c in client.issue_comments(pr["number"]) if MARKER in (c.get("body") or "")]
         if mine:
@@ -275,10 +308,51 @@ def check_pulls(conn: sqlite3.Connection, client, numbers: list[int] | None = No
         with conn:
             conn.execute(
                 "INSERT INTO trace_checks (repo, pr_number, head_sha, state, summary, req_ids, none_reason,"
-                " comment, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " comment, checked_at, title, url, findings, pr_state)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')"
                 " ON CONFLICT (repo, pr_number) DO UPDATE SET head_sha = excluded.head_sha,"
                 " state = excluded.state, summary = excluded.summary, req_ids = excluded.req_ids,"
-                " none_reason = excluded.none_reason, comment = excluded.comment, checked_at = excluded.checked_at",
-                (repo, pr["number"], check.head_sha, check.state, check.summary,
-                 ",".join(r["id"] for r in check.linked), check.none_reason, check.comment, _now()))
+                " none_reason = excluded.none_reason, comment = excluded.comment, checked_at = excluded.checked_at,"
+                " title = excluded.title, url = excluded.url, findings = excluded.findings, pr_state = 'open'",
+                # status を書けなかったときはコミットを空で残し、次の実行で status をもう一度試す
+                # （コメントは中身が同じなら書き直さない）。
+                (repo, pr["number"], "" if res.status_error else check.head_sha, check.state, check.summary,
+                 ",".join(r["id"] for r in check.linked), check.none_reason, check.comment, _now(), *meta))
     return results
+
+
+# ---------------------------------------------------------------- 画面
+
+
+def checks_list(conn: sqlite3.Connection) -> list[dict]:
+    """判定した PR の一覧（open を先に、新しい順）。"""
+    ensure_schema(conn)
+    out = []
+    for r in conn.execute("SELECT * FROM trace_checks ORDER BY pr_state != 'open', checked_at DESC, pr_number DESC"):
+        d = dict(r)
+        d["findings"] = json.loads(d["findings"] or "[]")
+        d["req_list"] = [x for x in d["req_ids"].split(",") if x]
+        out.append(d)
+    return out
+
+
+def none_rate(checks: list[dict]) -> dict:
+    """trace:none 率（提案書 6.5）: マージされた PR のうち trace:none の割合と、理由の内訳。
+
+    まだマージされていない PR も、参考として同じ数え方で出す。
+    """
+    def rate(rows):
+        none = [r for r in rows if r["none_reason"]]
+        reasons = {k: sum(r["none_reason"] == k for r in none) for k in NONE_REASONS}
+        return {"total": len(rows), "none": len(none),
+                "pct": round(100 * len(none) / len(rows)) if rows else None,
+                "reasons": {k: v for k, v in reasons.items() if v}}
+
+    return {"merged": rate([r for r in checks if r["pr_state"] == "merged"]),
+            "open": rate([r for r in checks if r["pr_state"] == "open"])}
+
+
+def checks_by_pr(conn: sqlite3.Connection) -> dict[tuple[str, int], dict]:
+    ensure_schema(conn)
+    return {(r["repo"], r["pr_number"]): {"state": r["state"], "summary": r["summary"]}
+            for r in conn.execute("SELECT repo, pr_number, state, summary FROM trace_checks")}

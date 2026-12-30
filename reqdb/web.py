@@ -16,6 +16,7 @@ from flask import Flask, abort, g, render_template, request
 from .db import connect, resolve_path
 from .model import ORIGIN_LABEL
 from .repos import list_repos
+from .trace_check import NONE_REASONS, checks_list, none_rate
 from .views import GAPS, detail, ensure_schemas, imports_list, matrix
 
 
@@ -80,6 +81,14 @@ def create_app(db_path: str | os.PathLike | None = None) -> Flask:
         if data is None:
             abort(404)
         return render_template("detail.html", **data)
+
+    @app.get("/prs")
+    def pr_checks():
+        checks = checks_list(db())
+        state = request.args.get("state", "")
+        shown = [c for c in checks if not state or c["pr_state"] == state]
+        return render_template("prs.html", checks=shown, all_checks=checks, rate=none_rate(checks),
+                               reasons=NONE_REASONS, state=state)
 
     @app.get("/imports")
     def imports():

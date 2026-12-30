@@ -8,9 +8,12 @@
 {%- endmacro %}
 {% macro pr_list(prs) -%}
   {%- for p in prs -%}
-    <a href="{{ p.url }}" title="{{ p.title }}">#{{ p.pr_number }}</a>{% if p.merged %} <span class="ok">マージ済</span>{% elif p.state == 'open' %} <span class="dim">open</span>{% else %} <span class="dim">closed</span>{% endif %}{% if not loop.last %}<br>{% endif %}
+    <a href="{{ p.url }}" title="{{ p.title }}">#{{ p.pr_number }}</a>{% if p.merged %} <span class="ok">マージ済</span>{% elif p.state == 'open' %} <span class="dim">open</span>{% else %} <span class="dim">closed</span>{% endif %}{% if p.trace %} {{ trace_mark(p.trace) }}{% endif %}{% if not loop.last %}<br>{% endif %}
   {%- else -%}<span class="dim">-</span>{%- endfor -%}
 {%- endmacro %}
 {% macro issue_cell(i) -%}
   {%- if i -%}<a href="{{ i.url }}">#{{ i.number }}</a> <span class="dim">{{ i.state }}</span>{%- else -%}<span class="dim">-</span>{%- endif -%}
+{%- endmacro %}
+{% macro trace_mark(t) -%}
+  <a href="/prs" class="{{ 'ng' if t.state == 'failure' else ('sus' if '警告' in t.summary else 'ok') }}" title="trace チェック: {{ t.summary }}" style="text-decoration:none">{{ '✗' if t.state == 'failure' else ('⚠' if '警告' in t.summary else '✓') }}</a>
 {%- endmacro %}

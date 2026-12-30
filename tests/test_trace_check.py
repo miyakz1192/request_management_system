@@ -166,6 +166,12 @@ def test_status_を書けなくてもコメントは書く(env):
     res = check_pulls(conn, gh)
     assert res[0].posted and "403" in res[0].status_error
     assert gh.comments[n][0].startswith(MARKER)
+    # 権限を足したら、次の実行で status を書く。コメントは同じなので書き直さない。
+    gh.status_ok = True
+    res = check_pulls(conn, gh)
+    assert res[0].posted and not res[0].status_error
+    assert gh.statuses == [(f"sha{n}", "failure", "reqdb/trace")] and gh.edits == 0 and len(gh.comments[n]) == 1
+    assert not check_pulls(conn, gh)[0].posted
 
 
 def test_試しでは書かない(env):
@@ -173,3 +179,35 @@ def test_試しでは書かない(env):
     gh.add_pr("なんとなく", "直した")
     res = check_pulls(conn, gh, dry_run=True)
     assert not res[0].posted and gh.comments == {} and gh.statuses == []
+
+
+def test_画面に判定と_trace_none_率を出す(env, tmp_path):
+    from reqdb.trace_check import checks_list, none_rate
+    from reqdb.web import create_app
+
+    conn, gh = env
+    ok = gh.add_pr("登録", f"Closes #{gh.issue_of('S-001')['number']}")
+    dep = gh.add_pr("依存を上げる", "理由: 依存更新", labels=["trace:none"])
+    bad = gh.add_pr("なんとなく", "直した")
+    check_pulls(conn, gh)
+    # 2件をマージ（GitHub 側で）。次の判定で状態だけ写る
+    for p in gh.prs:
+        if p["number"] in (ok, dep):
+            p.update(state="closed", merged_at="2026-12-30T00:00:00Z")
+    check_pulls(conn, gh)
+    checks = {c["pr_number"]: c for c in checks_list(conn)}
+    assert checks[ok]["pr_state"] == "merged" and checks[bad]["pr_state"] == "open"
+    assert checks[bad]["findings"][0][0] == "fail" and checks[ok]["req_list"] == ["S-001"]
+    rate = none_rate(list(checks.values()))
+    assert rate["merged"] == {"total": 2, "none": 1, "pct": 50, "reasons": {"依存更新": 1}}
+
+    from reqdb.github_sync import sync_pulls
+
+    sync_pulls(conn, gh)  # マトリクスの PR 欄は PR の Closes から作る
+    db = conn.execute("PRAGMA database_list").fetchone()["file"]
+    client = create_app(db).test_client()
+    html = client.get("/prs").get_data(as_text=True)
+    assert "50%" in html and "要件に紐付いていない" in html and "依存更新 1 / 0" in html
+    assert "マージ済み" in client.get("/prs?state=merged").get_data(as_text=True)
+    # マトリクスの PR の横に判定の印
+    assert 'title="trace チェック: 成功（S-001）"' in client.get("/").get_data(as_text=True)

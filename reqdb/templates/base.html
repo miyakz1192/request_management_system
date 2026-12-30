@@ -74,6 +74,7 @@
   <span class="brand">要求管理 reqdb</span>
   <nav>
     <a href="/" class="{{ 'on' if request.path == '/' }}">トレースマトリクス</a>
+    <a href="/prs" class="{{ 'on' if request.path == '/prs' }}">PR の trace チェック</a>
     <a href="/imports" class="{{ 'on' if request.path == '/imports' }}">取り込み履歴</a>
   </nav>
   <span class="meta">閲覧専用 · {{ db_name }}{% if repos %} · リポジトリ {{ repos|length }}{% endif %}</span>
