@@ -120,3 +120,23 @@ class GitHubClient:
     def pulls(self) -> list[dict]:
         return list(self._paged(f"/repos/{self.repo}/pulls",
                                 {"state": "all", "sort": "updated", "direction": "desc"}))
+
+    def pull_files(self, number: int) -> list[str]:
+        """PR で変わったファイルのパス（名前を変えたものは新しいパス）。"""
+        return [f["filename"] for f in self._paged(f"/repos/{self.repo}/pulls/{number}/files")]
+
+    # ------------------------------------------------------------ trace チェックの結果
+
+    def issue_comments(self, number: int) -> list[dict]:
+        return list(self._paged(f"/repos/{self.repo}/issues/{number}/comments"))
+
+    def update_comment(self, comment_id: int, body: str) -> None:
+        self._request("PATCH", f"/repos/{self.repo}/issues/comments/{comment_id}", {"body": body})
+
+    def create_status(self, sha: str, state: str, description: str, context: str) -> None:
+        """コミットに結果の印（commit status）を付ける。PR のチェック欄に出る。
+
+        提案書では GitHub App の Checks API を使うが、PoC は個人のトークンなので commit status で代える。
+        """
+        self._request("POST", f"/repos/{self.repo}/statuses/{sha}",
+                      {"state": state, "description": description[:140], "context": context})

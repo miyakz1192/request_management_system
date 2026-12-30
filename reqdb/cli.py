@@ -15,6 +15,7 @@
   uv run python -m reqdb issues [--repo owner/name] [--dry-run]   （--repo なしは登録済みすべて）
   uv run python -m reqdb prs [--repo owner/name]
   uv run python -m reqdb trace
+  uv run python -m reqdb check-prs [--repo owner/name] [--pr N] [--dry-run]   （PR の trace チェック）
   uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ> [--repo owner/name]
   uv run python -m reqdb code-scan <dir> --label <ブランチ> --commit <SHA> [--repo owner/name]
   uv run python -m reqdb suspects
@@ -34,6 +35,7 @@ from .db import connect
 from .edit import ReadOnlyRecord, add_requirement, edit_requirement
 from .github_client import GitHubClient, GitHubError
 from .github_sync import link_existing_issues, sync_issues, sync_pulls, trace_rows
+from .trace_check import check_pulls
 from .repos import RepoError, add_repo, assign, default_repo, list_repos, remove_repo
 from .suspects import find_suspects, review, scan_code, suspects_by_req, test_refs_by_req
 from .test_results import TestImportRejected, import_junit, latest_test_status, status_text
@@ -300,6 +302,30 @@ def cmd_prs(conn, args) -> int:
     return 0
 
 
+def cmd_check_prs(conn, args) -> int:
+    head = "trace チェック（試し・GitHub には書いていない）" if args.dry_run else "trace チェック"
+    failed = False
+    try:
+        for client in _clients(conn, args):
+            results = check_pulls(conn, client, numbers=args.pr, dry_run=args.dry_run, force=args.force)
+            print(f"{head}: {client.repo}  open の PR {len(results)} 件")
+            for res in results:
+                c = res.check
+                failed |= c.state == "failure"
+                note = "" if args.dry_run else ("（書いた）" if res.posted else "（前回と同じなので書いていない）")
+                print(f"\n#{c.number} {c.title}\n  {c.summary}{note}")
+                for f in c.findings:
+                    print(f"    {dict(ok='成功', warn='警告', fail='失敗')[f.level]}: {f.message}")
+                if res.status_error:
+                    print(f"  commit status は書けなかった（コメントは書いた）: {res.status_error}")
+                if args.show_comment:
+                    print("\n" + "\n".join("    " + line for line in c.comment.splitlines()))
+    except GitHubError as e:
+        print(f"trace チェックに失敗した: {e}", file=sys.stderr)
+        return 4
+    return 5 if failed and args.strict else 0
+
+
 def cmd_repo(conn, args) -> int:
     if args.action != "list" and not args.name:
         print(f"reqdb repo {args.action} owner/name のようにリポジトリを指定する", file=sys.stderr)
@@ -557,6 +583,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("trace", help="要望→要求→要件→リポジトリ→Issue→PR のつながり")
     s.set_defaults(func=cmd_trace)
+
+    s = sub.add_parser("check-prs", help="open の PR の trace チェック（要件への紐付け）。結果を PR に書く")
+    s.add_argument("--repo", help=repo_help)
+    s.add_argument("--pr", type=int, action="append", help="この PR だけ（何度でも指定できる）")
+    s.add_argument("--dry-run", action="store_true", help="判定だけ見る（GitHub に書かない）")
+    s.add_argument("--force", action="store_true", help="前回と同じ結果でも書き直す")
+    s.add_argument("--show-comment", action="store_true", help="PR に書くコメントも出す")
+    s.add_argument("--strict", action="store_true", help="失敗の PR があれば終了コード 5 にする")
+    s.set_defaults(func=cmd_check_prs)
 
     s = sub.add_parser("repo", help="管理対象のリポジトリを登録する・一覧する")
     s.add_argument("action", nargs="?", default="list", choices=["list", "add", "default", "remove"])
