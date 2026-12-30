@@ -21,6 +21,7 @@ ChatGPT が正本の行は取り込み専用で、本システムでは編集も
 | 4 | トレースマトリクスと要件詳細の画面（閲覧のみ） | 済み（`reqdb serve`） |
 | 5 | 中身が変わった要件の下流を要再確認にする | 済み（`reqdb suspects` / `review` / `code-scan`） |
 | 6 | テストを書いていない／書いたが未実行 を区別する。複数リポジトリと子要件 | 済み（`reqdb code-scan` がテストも読む、`reqdb repo` / `assign`） |
+| 7 | PR の trace チェック（要件への紐付けを判定し、PR にコメントと結果の印を返す） | 済み（`reqdb check-prs`） |
 
 ## 使い方
 
@@ -50,6 +51,8 @@ uv run python -m reqdb issues --dry-run      # 何をするかだけ見る（--r
 uv run python -m reqdb issues                # 承認済みの要件を Issue にする・直す・閉じる
 uv run python -m reqdb prs                   # PR の Closes #N を読んで要件とつなぐ
 uv run python -m reqdb trace                 # 要望→要求→要件→Issue→PR→テスト の一覧と抜け
+uv run python -m reqdb check-prs --dry-run --show-comment   # open の PR の trace チェック（判定だけ）
+uv run python -m reqdb check-prs             # 結果を PR のコメントと commit status に書く
 
 # テスト結果（JUnit XML）を取り込む
 uv run python -m reqdb tests junit.xml --commit <SHA> --label <ブランチ名> --repo <owner/name>
@@ -101,6 +104,33 @@ DB は `data/requirements.db` にできる。場所は `--db` か環境変数 `R
   Issue の本文に書かれた版が今の版と同じなら、書き直しも開き直しもしない。
 - PR はタイトルと本文の `Closes #N`（`Fixes` / `Resolves` なども）を読み、PR → Issue → 要件 をたどる。
 - PoC では GitHub App や Webhook を使わず、コマンドを実行したときに読みに行く。
+
+## PR の trace チェック（段階7）
+
+提案書 4.2 の判定と 4.3 のコメントを試す。`reqdb check-prs` が open の PR を判定し、PR にコメント
+（1つを書き直して使う）と commit status `reqdb/trace` を書く。前回と同じコミット・同じ結果なら書かない。
+
+| 条件 | 結果 |
+|---|---|
+| PR が承認済みの要件に紐付く | 成功 |
+| 紐付く要件が下書き・レビュー中 | 警告（未承認の要件を実装している） |
+| 紐付く要件が要再確認 | 警告 |
+| 紐付く要件が廃止・消失、または子要件に分けた親要件（PoC で足した） | 警告 |
+| 紐付けがなく、ラベル `trace:none` と本文の `理由: <区分>` がある | 成功（理由を `trace_checks` に記録） |
+| 紐付けもラベルもない、または `trace:none` に理由区分がない | 失敗 |
+| 重要度「高」の要件に紐付くコード（`req:` コメントのあるファイル）を、その要件に紐付かない PR が変えている | 失敗 |
+
+- 紐付け方: PR のタイトルか本文の `Closes #N`（N はそのリポジトリの要件の Issue）。Issue を閉じない PR は、
+  本文に `req: <要件 ID>`。
+- 理由区分: リファクタリング / 依存更新 / ビルド・CI / ドキュメント。不具合の修正は `trace:none` にせず、
+  元の要件に紐付ける（提案書 4.2）。
+- 警告は失敗にしない。commit status には警告の状態がないので「成功」とし、説明とコメントに警告を書く。
+- コメントには、判定の一覧、紐付いた要件（ID・表題・版・状態・重要度・本文）、別の要件に紐付くファイルの変更、
+  影響を受ける可能性があるテスト（コードに書かれたテストと、取り込んだ結果のテスト）を書く。
+- 提案書の GitHub App（Checks API、PR を開いたときに実行）の代わりに、個人のトークンで commit status を書く。
+  トークンに commit status を書く権限がなければ、コメントだけ書いて理由を出す。
+- まだしないこと: 要件オーナーへのレビュー依頼の自動化（コメントに書くだけ）、AI による関連要件の候補、
+  「是正」種別の紐付け、画面への表示。
 
 ## 複数リポジトリと子要件（段階6）
 
