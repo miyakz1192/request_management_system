@@ -166,6 +166,12 @@ def test_status_を書けなくてもコメントは書く(env):
     res = check_pulls(conn, gh)
     assert res[0].posted and "403" in res[0].status_error
     assert gh.comments[n][0].startswith(MARKER)
+    # 権限を足したら、次の実行で status を書く。コメントは同じなので書き直さない。
+    gh.status_ok = True
+    res = check_pulls(conn, gh)
+    assert res[0].posted and not res[0].status_error
+    assert gh.statuses == [(f"sha{n}", "failure", "reqdb/trace")] and gh.edits == 0 and len(gh.comments[n]) == 1
+    assert not check_pulls(conn, gh)[0].posted
 
 
 def test_試しでは書かない(env):

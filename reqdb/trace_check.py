@@ -255,6 +255,7 @@ def check_pulls(conn: sqlite3.Connection, client, numbers: list[int] | None = No
 
     前回と同じコミット・同じ結果なら書かない（--force で書き直す）。コメントは1つを書き直して使う。
     commit status を書く権限がトークンにないときは、コメントだけ書いて status_error に理由を返す。
+    その PR は次の実行で status をもう一度試す。
     """
     ensure_schema(conn)
     repo = client.repo
@@ -289,6 +290,8 @@ def check_pulls(conn: sqlite3.Connection, client, numbers: list[int] | None = No
                 " ON CONFLICT (repo, pr_number) DO UPDATE SET head_sha = excluded.head_sha,"
                 " state = excluded.state, summary = excluded.summary, req_ids = excluded.req_ids,"
                 " none_reason = excluded.none_reason, comment = excluded.comment, checked_at = excluded.checked_at",
-                (repo, pr["number"], check.head_sha, check.state, check.summary,
+                # status を書けなかったときはコミットを空で残し、次の実行で status をもう一度試す
+                # （コメントは中身が同じなら書き直さない）。
+                (repo, pr["number"], "" if res.status_error else check.head_sha, check.state, check.summary,
                  ",".join(r["id"] for r in check.linked), check.none_reason, check.comment, _now()))
     return results
