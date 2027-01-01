@@ -71,6 +71,11 @@ Issue は要件1件につき1つで、要件が変わったら同じ Issue を�
 - [x] 実データで確かめる。inquiry-triage-poc の open の PR に書き、失敗の例も1つ見る
       （2026-12-30。#14・#18 成功、#15・#19 成功で警告1件、デモ PR #21 は重要度「高」の S-006 のコードを
       trace:none で変えたので失敗。commit status はトークンに Commit statuses の書き込み権限を足してから書けた）
+- [x] `reqdb/trace` の成功をマージの必須条件にする（2027-01-01 利用者の判断。inquiry-triage-poc の main だけ。
+      管理者も例外にしない）。確認用 PR #23 で、判定前も失敗のあともマージできないことを見た
+- [ ] main 以外に向けた PR（例: PR #21 は feat/s-006-retention 向け）には保護が効かない。重ねた PR の変更は、
+      元の PR が main に入るときにその PR の判定で見る。これでよいか（未決定）
+- [ ] inquiry-notify-poc にも同じ保護を付けるか
 - [x] いつ実行するか: systemd のタイマーで 5 分おきに `issues` → `prs` → `check-prs`（2026-12-30 利用者の判断。GitHub App にはしない）
 - [x] 画面に PR ごとの判定と trace:none 率（6.5）を出す（`/prs`。マトリクスと要件詳細の PR の横にも ✓・⚠・✗）
 - [ ] 未決定: trace:none 率の目安（何 % を超えたら見直すか）。判定する前にマージされた PR は数えていない
