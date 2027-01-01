@@ -184,7 +184,7 @@ GitHub のトークンに要る権限（fine-grained の場合、管理対象の
 
 ### マージの必須条件にする
 
-inquiry-triage-poc の main は、ブランチ保護で `reqdb/trace` の成功を必須にしている（管理者も例外にしない）。
+inquiry-triage-poc と inquiry-notify-poc の main は、ブランチ保護で `reqdb/trace` の成功を必須にしている（管理者も例外にしない）。
 - PR にプッシュした直後は判定がないので、次の同期（最大 5 分）までマージできない
 - reqdb や同期が止まっている間は、main 向けのどの PR もマージできない。急ぐときは保護を一時的に外す
 - main 以外に向けた PR には効かない
