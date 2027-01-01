@@ -173,3 +173,48 @@ def test_既定でないリポジトリはラベルに名前を付ける(env, tm
     add_repo(conn, "owner/other", default=True)  # owner/app は既定でなくなる
     res = collect(conn, gh, mirror=mirror)
     assert [lb for lb, *_ in res.scanned] == ["app:main", "app:feat/s-001"]
+
+
+def test_マージで_PR_のブランチが消えても_コードの要再確認は残る(env):
+    from reqdb.suspects import find_suspects, review
+
+    conn, gh, mirror = env
+    collect(conn, gh, mirror=mirror)  # feat/s-001 の app.py に「req: S-006」。基準は S-006 の版1
+    import_excel(conn, SAMPLES / "chatgpt_export_v2.xlsx")  # v2 で S-006 の中身が変わる
+    codes = [s for s in find_suspects(conn) if s["kind"] == "code"]
+    assert [(s["req_id"], s["ref"]) for s in codes] == [("S-006", "app:app.py")]
+
+    # 確認しないまま PR をマージする（main に入り、PR のブランチは対象から外れる）
+    _git(gh.origin, "merge", "-q", "--ff-only", "feat/s-001")
+    gh.open_prs = []
+    res = collect(conn, gh, mirror=mirror)
+    assert "feat/s-001" in res.removed
+    codes = [s for s in find_suspects(conn) if s["kind"] == "code"]
+    assert [(s["req_id"], s["ref"], s["baseline_version"]) for s in codes] == [("S-006", "app:app.py", 1)]
+
+    review(conn, "S-006", kind="code", note="3年に直した")  # 人が確認したときだけ外れる
+    assert not [s for s in find_suspects(conn) if s["kind"] == "code"]
+
+
+def test_古い形のコードの基準は_リポジトリ名_パスに直し_一番古い基準を残す(tmp_path):
+    from reqdb.suspects import ensure_schema as ensure_suspects, find_suspects
+
+    conn = connect(tmp_path / "old.db")
+    ensure_schemas(conn)
+    import_excel(conn, SAMPLES / "chatgpt_export_v1.xlsx")
+    add_repo(conn, REPO, default=True)
+    add_repo(conn, "owner/other")
+    conn.execute("DELETE FROM reqdb_meta")  # 移行前の DB に見せる
+    now = "2026-12-29T00:00:00"
+    rows = [  # (ラベル:パス, 版, 変更の id)
+        ("feat/a:app.py", 1, 1), ("chore/b:app.py", 2, 9), ("other:main:lib.py", 1, 1)]
+    for ref, ver, cid in rows:
+        conn.execute("INSERT INTO link_baselines VALUES ('S-006', 'code', ?, 'h', ?, '承認済み', ?, ?, NULL)",
+                     (ref, ver, cid, now))
+    conn.commit()
+    ensure_suspects(conn)
+    got = conn.execute("SELECT ref, baseline_version FROM link_baselines WHERE kind = 'code' ORDER BY ref")
+    assert [tuple(r) for r in got] == [("app:app.py", 1), ("other:lib.py", 1)]
+    ensure_suspects(conn)  # 二度目は何もしない
+    assert conn.execute("SELECT COUNT(*) FROM link_baselines WHERE kind = 'code'").fetchone()[0] == 2
+    assert find_suspects(conn) == []  # 今読んだコードがないので、要再確認としては出ない

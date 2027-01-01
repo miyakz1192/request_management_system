@@ -87,6 +87,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     ensure_github_schema(conn)
     ensure_test_schema(conn)
     conn.executescript(SCHEMA)
+    _migrate_code_refs(conn)
 
 
 def _now() -> str:
@@ -96,16 +97,82 @@ def _now() -> str:
 # ---------------------------------------------------------------- つながりの一覧
 
 
+def _repo_names(conn) -> tuple[set[str], str]:
+    """登録済みのリポジトリの短い名前（owner/ を除いたもの）と、既定のリポジトリの短い名前。"""
+    try:
+        rows = conn.execute("SELECT name, is_default FROM repos").fetchall()
+    except sqlite3.OperationalError:  # 段階6より前の DB
+        return set(), ""
+    names = {r[0].split("/")[-1] for r in rows}
+    default = next((r[0].split("/")[-1] for r in rows if r[1]), "")
+    return names, default
+
+
+def label_repo(label: str, names: set[str], default: str) -> str:
+    """ラベル（ブランチの見分け）から、どのリポジトリのコードかを決める。
+    既定でないリポジトリのラベルは「リポジトリ名:ブランチ名」、既定のリポジトリはブランチ名だけ。"""
+    head = label.split(":", 1)[0]
+    if ":" in label and head in names:
+        return head
+    return default
+
+
+def code_ref(label: str, path: str, names: set[str], default: str) -> str:
+    """コードのつながりの参照。ブランチを含めず「リポジトリ名:パス」にする。
+
+    ブランチごとに分けると、PR のブランチがマージで消えたとき、main の同じファイルが新しいつながりになり、
+    その時点の版が基準になって要再確認が黙って消える。ファイルの単位にすれば、どのブランチで見つけても
+    最初に見つけた時点の基準を持ち続け、人が確認したときだけ外れる（提案書 4.7）。
+    """
+    repo = label_repo(label, names, default)
+    return f"{repo}:{path}" if repo else path
+
+
+def _migrate_code_refs(conn) -> None:
+    """コードのつながりの参照を「ラベル:パス」から「リポジトリ名:パス」に直す（一度だけ）。
+
+    同じファイルに基準が複数あれば、一番古い基準を残す（その版の要件に対して書かれたコードが残りうるため）。
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS reqdb_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    if conn.execute("SELECT 1 FROM reqdb_meta WHERE key = 'code_ref_by_repo'").fetchone():
+        return
+    names, default = _repo_names(conn)
+    labels = {r[0] for r in conn.execute("SELECT DISTINCT label FROM code_refs")}
+    rows = conn.execute("SELECT * FROM link_baselines WHERE kind = 'code'").fetchall()
+    groups: dict[tuple[str, str], list] = {}
+    for b in rows:
+        ref = b["ref"]
+        label = max((lb for lb in labels if ref.startswith(lb + ":")), key=len, default=None)
+        if label is None:  # 今は読まれていないラベル。形から推す
+            parts = ref.split(":")
+            label = ":".join(parts[:2]) if len(parts) > 2 and parts[0] in names else parts[0]
+        new = code_ref(label, ref[len(label) + 1:], names, default)
+        groups.setdefault((b["req_id"], new), []).append(b)
+    with conn:
+        for (rid, new), bs in groups.items():
+            keep = min(bs, key=lambda b: (b["baseline_change_id"], b["reviewed_at"] is None, b["first_seen_at"]))
+            for b in bs:
+                conn.execute("DELETE FROM link_baselines WHERE req_id = ? AND kind = 'code' AND ref = ?",
+                             (rid, b["ref"]))
+            conn.execute(
+                "INSERT INTO link_baselines (req_id, kind, ref, baseline_hash, baseline_version, baseline_state,"
+                " baseline_change_id, first_seen_at, reviewed_at) VALUES (?, 'code', ?, ?, ?, ?, ?, ?, ?)",
+                (rid, new, keep["baseline_hash"], keep["baseline_version"], keep["baseline_state"],
+                 keep["baseline_change_id"], keep["first_seen_at"], keep["reviewed_at"]))
+        conn.execute("INSERT INTO reqdb_meta (key, value) VALUES ('code_ref_by_repo', ?)", (_now(),))
+
+
 def current_links(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
     """(要件 ID, 種類, 参照) の一覧。参照は PR なら owner/repo#N、テストならテスト ID、
-    コードなら ラベル:パス。"""
+    コードなら リポジトリ名:パス（ブランチを含めない。code_ref を見よ）。"""
     links = set()
+    names, default = _repo_names(conn)
     for r in conn.execute("SELECT DISTINCT repo, pr_number, req_id FROM pr_links WHERE req_id IS NOT NULL"):
         links.add((r["req_id"], "pr", f"{r['repo']}#{r['pr_number']}"))
     for r in conn.execute("SELECT DISTINCT req_id, test_id FROM test_links"):
         links.add((r["req_id"], "test", r["test_id"]))
     for r in conn.execute("SELECT DISTINCT req_id, label, path FROM code_refs"):
-        links.add((r["req_id"], "code", f"{r['label']}:{r['path']}"))
+        links.add((r["req_id"], "code", code_ref(r["label"], r["path"], names, default)))
     return sorted(links)
 
 
